@@ -9,7 +9,7 @@
 ![Platform](https://img.shields.io/badge/Platform-Windows-0078D6?logo=windows)
 
 > **直接下载 Windows 版**：[GitHub Releases](https://github.com/2205094557/game-shot-gallery/releases/latest)  
-> 推荐 `GameShotGallery-v1.0.0-win64.zip`（exe + 全新空 `data/`，不含任何缓存）；也可下载单文件 `game-shot-gallery.exe`，首次启动自动创建 `data/`。
+> 下载 `GameShotGallery-v1.0.0-win64.zip`，解压后运行 `GameShotGallery/game-shot-gallery.exe`；包内 `data/` 为全新空配置，不含任何缓存。
 
 ---
 
