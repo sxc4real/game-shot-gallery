@@ -8,6 +8,9 @@
 ![Frontend](https://img.shields.io/badge/Frontend-Vanilla%20JS-yellow)
 ![Platform](https://img.shields.io/badge/Platform-Windows-0078D6?logo=windows)
 
+> **直接下载 Windows 版**：[GitHub Releases](https://github.com/2205094557/game-shot-gallery/releases/latest)  
+> `game-shot-gallery.exe` 为绿色单文件，首次启动会在同目录创建 `data/`。
+
 ---
 
 ## 简介
