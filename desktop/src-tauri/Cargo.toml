@@ -1,0 +1,31 @@
+[package]
+name = "game-shot-gallery"
+version = "1.0.0"
+edition = "2021"
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+tauri = { version = "2", features = ["tray-icon"] }
+tauri-plugin-single-instance = "2"
+tauri-plugin-dialog = "2"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+axum = { version = "0.8", features = ["multipart"] }
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "fs"] }
+# system-proxy：读取 Windows 系统代理（Clash 等「系统代理」模式），不再只认环境变量
+reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "json", "gzip", "system-proxy"] }
+image = "0.25"
+kamadak-exif = "0.6"
+rusqlite = { version = "0.32", features = ["bundled"] }
+walkdir = "2"
+pinyin = "0.10"
+md-5 = "0.10"
+percent-encoding = "2"
+chrono = { version = "0.4", default-features = false, features = ["clock"] }
+dirs = "6"
+
+[profile.release]
+strip = true
+opt-level = 2

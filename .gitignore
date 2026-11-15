@@ -1,0 +1,46 @@
+# ---- 运行时数据 / 个人配置（绝不入库） ----
+/data/
+/release/
+_sample_shots/
+gui-test-screenshots/
+
+# ---- 构建产物 ----
+target/
+desktop/src-tauri/target/
+desktop/src-tauri/gen/schemas/
+*.pdb
+*.exe
+*.dll
+*.lib
+*.obj
+*.rlib
+*.rmeta
+
+# ---- 依赖 / 环境 ----
+node_modules/
+.venv/
+venv/
+__pycache__/
+*.py[cod]
+*.egg-info/
+.pytest_cache/
+
+# ---- E2E 临时产物 ----
+_e2e/.edge-profile*/
+_e2e/shots/
+_e2e/api_test_result.txt
+
+# ---- 日志 / 临时文件 ----
+*.log
+*.tmp
+*.bak
+_tmp*
+_build_release.log
+.DS_Store
+Thumbs.db
+desktop.ini
+
+# ---- 编辑器 ----
+.idea/
+.vscode/
+*.swp

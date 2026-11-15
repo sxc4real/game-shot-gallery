@@ -1,0 +1,181 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>游戏截图画廊</title>
+<link rel="icon" href="/favicon.svg">
+<link rel="stylesheet" href="/style.css?v=46">
+</head>
+<body>
+<main id="view"></main>
+<div id="dot-field" class="dot-field hidden" aria-hidden="true">
+  <canvas id="dot-field-canvas" class="dot-field__canvas"></canvas>
+</div>
+
+<!-- 左上角：首页视图模式切换（3D 封面球 <-> Steam 平铺网格） -->
+<button id="btn-view-mode" class="float-btn left" title="切换平铺视图">
+  <svg id="icon-mode-grid" viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+    <rect x="3" y="3" width="7" height="7" rx="1.5"></rect>
+    <rect x="14" y="3" width="7" height="7" rx="1.5"></rect>
+    <rect x="3" y="14" width="7" height="7" rx="1.5"></rect>
+    <rect x="14" y="14" width="7" height="7" rx="1.5"></rect>
+  </svg>
+  <svg id="icon-mode-sphere" class="hidden" viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+    <circle cx="12" cy="12" r="9"></circle>
+    <ellipse cx="12" cy="12" rx="4" ry="9"></ellipse>
+    <line x1="3.6" y1="9" x2="20.4" y2="9"></line>
+    <line x1="3.6" y1="15" x2="20.4" y2="15"></line>
+  </svg>
+</button>
+
+<!-- 左上角：二级详情页 / 收藏页返回按钮 -->
+<a id="btn-back" class="float-btn left back-float hidden" title="返回 (右键)">‹</a>
+
+<!-- 右上角：全局设置按钮 -->
+<button id="btn-gear" class="float-btn right gear-btn" title="设置">
+  <svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">
+    <circle cx="12" cy="12" r="3.2"></circle>
+    <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09a1.65 1.65 0 0 0-1-1.51 1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09a1.65 1.65 0 0 0 1.51-1 1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33h0a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51h0a1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82v0a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"></path>
+  </svg>
+</button>
+
+<div id="lightbox" class="overlay hidden"></div>
+<div id="settings" class="overlay hidden"></div>
+<input type="file" id="custom-cover-input" accept="image/png,image/jpeg,image/webp" hidden>
+
+<!-- 游戏管理右键上下文菜单（烟熏黑磨砂玻璃） -->
+<div id="game-ctx-menu" class="ctx-menu" role="menu" aria-hidden="true">
+  <div class="ctx-header">
+    <div class="ctx-title" id="ctx-game-name">游戏名称</div>
+    <div class="ctx-sub" id="ctx-game-meta">0 张截图</div>
+  </div>
+
+  <button type="button" class="ctx-item" data-action="open-folder" role="menuitem">
+    <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+      <path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"></path>
+    </svg>
+    <span>打开所在文件夹</span>
+  </button>
+
+  <button type="button" class="ctx-item" data-action="custom-cover" role="menuitem">
+    <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+      <rect x="3" y="3" width="18" height="18" rx="2" ry="2"></rect>
+      <circle cx="8.5" cy="8.5" r="1.5"></circle>
+      <polyline points="21 15 16 10 5 21"></polyline>
+    </svg>
+    <span>自定义封面图标</span>
+  </button>
+
+  <button type="button" class="ctx-item" data-action="clear-cover" role="menuitem">
+    <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+      <path d="m7 21-4.3-4.3a2 2 0 0 1 0-2.8L13 3.6a2 2 0 0 1 2.8 0l5.6 5.6a2 2 0 0 1 0 2.8L13 21"></path>
+      <path d="M22 21H7"></path>
+      <path d="m5 11 9 9"></path>
+    </svg>
+    <span>清除当前封面</span>
+  </button>
+
+  <button type="button" class="ctx-item" data-action="rename" role="menuitem">
+    <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+      <path d="M12 20h9"></path>
+      <path d="M16.5 3.5a2.121 2.121 0 0 1 3 3L7 19l-4 1 1-4L16.5 3.5z"></path>
+    </svg>
+    <span>重命名游戏</span>
+  </button>
+
+  <div class="ctx-divider"></div>
+
+  <button type="button" class="ctx-item danger" data-action="delete" role="menuitem">
+    <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+      <polyline points="3 6 5 6 21 6"></polyline>
+      <path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"></path>
+    </svg>
+    <span>删除游戏</span>
+  </button>
+</div>
+
+<!-- 截图右下角 ⋯ 二级菜单（列数 / 打开文件夹 / 删除） -->
+<div id="shot-ctx-menu" class="ctx-menu" role="menu" aria-hidden="true">
+  <div class="ctx-header">
+    <div class="ctx-title" id="shot-ctx-name">截图</div>
+    <div class="ctx-sub" id="shot-ctx-meta"></div>
+  </div>
+  <div class="shot-ctx-cols">
+    <div class="ctx-cols-label">每行截图</div>
+    <div class="seg" id="shot-cols">
+      <button type="button" data-c="1">1</button>
+      <button type="button" data-c="2">2</button>
+      <button type="button" data-c="3">3</button>
+      <button type="button" data-c="4">4</button>
+      <button type="button" data-c="5">5</button>
+    </div>
+  </div>
+  <div class="ctx-divider"></div>
+  <button type="button" class="ctx-item" data-action="folder" role="menuitem">
+    <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+      <path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"></path>
+    </svg>
+    <span>打开所在文件夹</span>
+  </button>
+  <button type="button" class="ctx-item danger" data-action="delete" role="menuitem">
+    <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+      <polyline points="3 6 5 6 21 6"></polyline>
+      <path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"></path>
+    </svg>
+    <span>删除截图</span>
+  </button>
+</div>
+
+<!-- 重命名游戏弹窗 -->
+<div id="rename-game-modal" class="mgmt-overlay hidden" role="dialog" aria-modal="true">
+  <div class="mgmt-dialog">
+    <h3>重命名游戏（仅显示名）</h3>
+    <p>只修改画廊内显示的名称，不改动本地截图文件夹；后续扫描与封面同步都会使用新名称。如旧封面取自错误名称，可右键「清除当前封面」后再同步：</p>
+    <input type="text" id="rename-game-input" class="mgmt-input" placeholder="输入新的游戏名称">
+    <div id="rename-game-err" class="mgmt-err" hidden></div>
+    <div class="mgmt-row-actions">
+      <button type="button" class="mgmt-btn soft" id="btn-rename-cancel">取消</button>
+      <button type="button" class="mgmt-btn primary" id="btn-rename-confirm">确认修改</button>
+    </div>
+  </div>
+</div>
+
+<!-- 删除游戏弹窗（含“删除本地文件夹”双层点击验证） -->
+<div id="delete-game-modal" class="mgmt-overlay hidden" role="dialog" aria-modal="true">
+  <div class="mgmt-dialog">
+    <h3>管理游戏数据</h3>
+    <p>请选择移除方式。彻底删除本地文件夹将无法撤销：</p>
+    <div class="mgmt-target-box" id="del-game-info">游戏名称</div>
+    <div class="mgmt-col-actions">
+      <button type="button" class="mgmt-btn soft" id="btn-del-gallery-only">
+        仅从画廊移除（保留本地截图文件）
+      </button>
+      <button type="button" class="mgmt-btn danger-step1" id="btn-del-disk-files">
+        删除本地文件夹
+      </button>
+      <button type="button" class="mgmt-btn cancel" id="btn-del-cancel">
+        取消
+      </button>
+    </div>
+  </div>
+</div>
+
+<!-- 退出确认（应用内深色玻璃） -->
+<div id="exit-confirm-modal" class="mgmt-overlay hidden" role="dialog" aria-modal="true" aria-labelledby="exit-confirm-title">
+  <div class="mgmt-dialog exit-confirm-dialog">
+    <h3 id="exit-confirm-title">退出游戏截图画廊？</h3>
+    <p>要退出应用，还是最小化到托盘继续在后台运行？</p>
+    <div class="mgmt-col-actions">
+      <button type="button" class="mgmt-btn primary" id="btn-exit-tray">最小化到托盘</button>
+      <button type="button" class="mgmt-btn danger-step1" id="btn-exit-quit">退出应用</button>
+      <button type="button" class="mgmt-btn cancel" id="btn-exit-cancel">取消</button>
+    </div>
+    <p class="exit-confirm-hint">选择「最小化到托盘」后，下次关闭将直接收进托盘。</p>
+  </div>
+</div>
+
+<script src="/dotfield.js?v=46"></script>
+<script src="/app.js?v=46"></script>
+</body>
+</html>
