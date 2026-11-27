@@ -77,7 +77,7 @@ pub fn generate_fallback(state: &AppState, game: &str) -> Option<PathBuf> {
         return Some(out);
     }
     let latest = {
-        let conn = state.db.lock().unwrap();
+        let conn = state.lock_db();
         crate::db::latest_shot_of_game(&conn, game)
     }?;
     let ok = (|| -> Result<(), String> {
@@ -341,7 +341,7 @@ pub fn start_refetch(state: AppState) -> bool {
     }
     tauri::async_runtime::spawn(async move {
         let games = {
-            let conn = state.db.lock().unwrap();
+            let conn = state.lock_db();
             crate::db::all_games(&conn)
         };
         let key = state.config.read().unwrap().sgdb_key.trim().to_string();

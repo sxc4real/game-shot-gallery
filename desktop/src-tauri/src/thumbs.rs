@@ -82,23 +82,74 @@ fn generate(p: &Path, out: &Path) -> Result<(), String> {
     Ok(())
 }
 
-/// 生成失败时回原图（对齐 server.py 行为）
+/// 生成失败时回原图（对齐 server.py 行为）；带并发去重（singleflight），避免同图重复解码
 pub async fn thumb_bytes(state: &AppState, p: PathBuf, mtime: f64, size: u64) -> Result<Vec<u8>, Vec<u8>> {
     let key = md5_key(&p, mtime, size);
     let out = state.thumbs_dir().join(format!("{key}.jpg"));
-    if !out.exists() {
-        std::fs::create_dir_all(state.thumbs_dir()).ok();
-        let out2 = out.clone();
-        let p2 = p.clone();
-        let r = tauri::async_runtime::spawn_blocking(move || generate(&p2, &out2))
-            .await
-            .map_err(|e| e.to_string());
-        match r {
-            Ok(Ok(())) => {}
-            _ => return Err(std::fs::read(&p).unwrap_or_default()),
+    if out.is_file() {
+        if let Ok(b) = tokio::fs::read(&out).await {
+            return Ok(b);
         }
     }
-    std::fs::read(&out).map_err(|_| std::fs::read(&p).unwrap_or_default())
+
+    enum Role {
+        Leader(std::sync::Arc<tokio::sync::Notify>),
+        Follower(std::sync::Arc<tokio::sync::Notify>),
+    }
+
+    let role = {
+        let mut map = state.thumb_inflight.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(n) = map.get(&key) {
+            Role::Follower(n.clone())
+        } else {
+            let n = std::sync::Arc::new(tokio::sync::Notify::new());
+            map.insert(key.clone(), n.clone());
+            Role::Leader(n)
+        }
+    };
+
+    match role {
+        Role::Follower(notify) => {
+            notify.notified().await;
+            if let Ok(b) = tokio::fs::read(&out).await {
+                return Ok(b);
+            }
+            Err(tokio::fs::read(&p).await.unwrap_or_default())
+        }
+        Role::Leader(notify) => {
+            struct InflightGuard {
+                state: AppState,
+                key: String,
+                notify: std::sync::Arc<tokio::sync::Notify>,
+            }
+            impl Drop for InflightGuard {
+                fn drop(&mut self) {
+                    let mut map = self.state.thumb_inflight.lock().unwrap_or_else(|e| e.into_inner());
+                    map.remove(&self.key);
+                    self.notify.notify_waiters();
+                }
+            }
+            let _guard = InflightGuard {
+                state: state.clone(),
+                key: key.clone(),
+                notify,
+            };
+            if !out.is_file() {
+                let _ = tokio::fs::create_dir_all(state.thumbs_dir()).await;
+                let out2 = out.clone();
+                let p2 = p.clone();
+                let r = tauri::async_runtime::spawn_blocking(move || generate(&p2, &out2)).await;
+                match r {
+                    Ok(Ok(())) => {}
+                    _ => return Err(tokio::fs::read(&p).await.unwrap_or_default()),
+                }
+            }
+            match tokio::fs::read(&out).await {
+                Ok(b) => Ok(b),
+                Err(_) => Err(tokio::fs::read(&p).await.unwrap_or_default()),
+            }
+        }
+    }
 }
 
 /// 游戏目录定位：Subfolder = 根目录下的独立游戏文件夹（可重命名/删除）；

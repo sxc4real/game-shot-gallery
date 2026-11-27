@@ -4,8 +4,8 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>游戏截图画廊</title>
-<link rel="icon" href="/favicon.svg">
-<link rel="stylesheet" href="/style.css?v=46">
+<link rel="icon" href="/favicon.svg?v=66">
+<link rel="stylesheet" href="/style.css?v=65">
 </head>
 <body>
 <main id="view"></main>
@@ -50,6 +50,14 @@
     <div class="ctx-title" id="ctx-game-name">游戏名称</div>
     <div class="ctx-sub" id="ctx-game-meta">0 张截图</div>
   </div>
+
+  <button type="button" class="ctx-item" data-action="pin" role="menuitem">
+    <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+      <line x1="12" y1="17" x2="12" y2="22"></line>
+      <path d="M5 17h14v-1.76a2 2 0 0 0-1.11-1.79l-1.78-.9A2 2 0 0 1 15 10.76V6h1a2 2 0 0 0 0-4H8a2 2 0 0 0 0 4h1v4.76a2 2 0 0 1-1.11 1.79l-1.78.9A2 2 0 0 0 5 15.24Z"></path>
+    </svg>
+    <span id="ctx-pin-label">置顶游戏</span>
+  </button>
 
   <button type="button" class="ctx-item" data-action="open-folder" role="menuitem">
     <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
@@ -171,11 +179,26 @@
       <button type="button" class="mgmt-btn danger-step1" id="btn-exit-quit">退出应用</button>
       <button type="button" class="mgmt-btn cancel" id="btn-exit-cancel">取消</button>
     </div>
-    <p class="exit-confirm-hint">选择「最小化到托盘」后，下次关闭将直接收进托盘。</p>
+    <p class="exit-confirm-hint">本次选择将被记住，下次关闭直接生效（可在设置中修改）。</p>
   </div>
 </div>
 
-<script src="/dotfield.js?v=46"></script>
-<script src="/app.js?v=46"></script>
+<!-- 通用深色玻璃确认框（替代原生 confirm） -->
+<div id="glass-confirm-modal" class="mgmt-overlay hidden" role="dialog" aria-modal="true">
+  <div class="mgmt-dialog">
+    <h3 id="gc-title">确认操作</h3>
+    <p id="gc-desc" style="white-space:pre-line"></p>
+    <div class="mgmt-row-actions">
+      <button type="button" class="mgmt-btn soft" id="gc-cancel">取消</button>
+      <button type="button" class="mgmt-btn primary" id="gc-ok">确定</button>
+    </div>
+  </div>
+</div>
+
+<!-- 右下角轻提示 Toast 栈 -->
+<div id="toast-stack" class="toast-stack" aria-live="polite"></div>
+
+<script src="/dotfield.js?v=60"></script>
+<script src="/app.js?v=65"></script>
 </body>
 </html>

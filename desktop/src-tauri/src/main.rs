@@ -8,6 +8,7 @@ mod state;
 mod textkey;
 mod thumbs;
 mod util;
+mod watcher;
 
 use tauri::menu::{Menu, MenuItem, PredefinedMenuItem};
 use tauri::tray::{TrayIconBuilder, TrayIconEvent};
@@ -34,10 +35,11 @@ fn main() {
             let handle = app.handle().clone();
             *state.app.write().unwrap() = Some(handle.clone());
 
-            // HTTP 服务（前端零改动，加载 http://127.0.0.1:8787/）
+            // HTTP 服务（优先 8787，被占用时自动回退随机空闲端口）
+            let (port_tx, port_rx) = std::sync::mpsc::channel::<u16>();
             let st = state.clone();
             tauri::async_runtime::spawn(async move {
-                http::serve(handle, st).await;
+                http::serve(handle, st, port_tx).await;
             });
 
             // 托盘
@@ -74,24 +76,25 @@ fn main() {
                 })
                 .build(app)?;
 
-            // 启动即增量扫描
+            // 启动即增量扫描 + 后台文件夹实时监听
             scan::start(state.clone());
+            watcher::start(state.clone());
 
-            // 端口就绪探测：15ms × 200 次；连通后导航到画廊页，避免闪现连接拒绝错误页
+            // 等待 HTTP 服务绑定端口后直接导航，避免盲等与端口写死冲突
             let w = app.get_webview_window("main").unwrap();
             std::thread::spawn(move || {
-                let mut ready = false;
-                for _ in 0..200 {
-                    if std::net::TcpStream::connect("127.0.0.1:8787").is_ok() {
-                        ready = true;
-                        break;
+                match port_rx.recv_timeout(std::time::Duration::from_secs(5)) {
+                    Ok(port) => {
+                        if let Ok(url) = format!("http://127.0.0.1:{port}/").parse::<tauri::Url>() {
+                            if let Err(e) = w.navigate(url) {
+                                eprintln!("[!] 导航失败: {e}");
+                            }
+                        }
                     }
-                    std::thread::sleep(std::time::Duration::from_millis(15));
+                    Err(_) => {
+                        eprintln!("[!] HTTP 服务未能在 5s 内就绪");
+                    }
                 }
-                if !ready {
-                    eprintln!("[!] HTTP 服务未就绪（8787 端口被占用？）");
-                }
-                let _ = w.eval("window.location.replace('http://127.0.0.1:8787/')");
                 std::thread::sleep(std::time::Duration::from_millis(150));
                 let _ = w.center();
                 let _ = w.show();
@@ -103,14 +106,26 @@ fn main() {
             if let tauri::WindowEvent::CloseRequested { api, .. } = event {
                 api.prevent_close();
                 let st = window.app_handle().state::<state::AppState>();
-                // 用户已经选择过「最小化到托盘」：后续关闭直接隐藏，不再询问
-                if st.inner().config.read().unwrap().tray_on_close {
-                    let _ = window.hide();
-                    return;
-                }
-                // 由前端弹出应用内深色玻璃确认框；退出/托盘/取消走 /api/app/close
-                if let Some(wv) = window.app_handle().get_webview_window("main") {
-                    let _ = wv.eval("window.__showExitConfirm && window.__showExitConfirm()");
+                let action = st
+                    .inner()
+                    .config
+                    .read()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .resolved_close_action()
+                    .to_string();
+                match action.as_str() {
+                    "tray" => {
+                        let _ = window.hide();
+                    }
+                    "quit" => {
+                        window.app_handle().exit(0);
+                    }
+                    _ => {
+                        // 由前端弹出应用内深色玻璃确认框；退出/托盘/取消走 /api/app/close
+                        if let Some(wv) = window.app_handle().get_webview_window("main") {
+                            let _ = wv.eval("window.__showExitConfirm && window.__showExitConfirm()");
+                        }
+                    }
                 }
             }
         })

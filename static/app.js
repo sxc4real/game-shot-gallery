@@ -10,9 +10,14 @@ const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => (
   { "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
 const enc = encodeURIComponent;
 const fileName = (p) => String(p).split(/[\\/]/).pop();
+const GSG_TOKEN = document.querySelector('meta[name="gsg-token"]')?.content || "";
 
-async function api(url, opts) {
-  const r = await fetch(url, opts);
+async function api(url, opts = {}) {
+  const headers = Object.assign(
+    GSG_TOKEN ? { "X-GSG-Token": GSG_TOKEN } : {},
+    opts.headers || {}
+  );
+  const r = await fetch(url, Object.assign({}, opts, { headers }));
   if (!r.ok) {
     let msg = `HTTP ${r.status}`;
     try { const j = await r.json(); if (j.error) msg = j.error; } catch (e) { /* ignore */ }
@@ -32,14 +37,71 @@ function humanSize(n) {
   return n.toFixed(1) + " " + u[i];
 }
 
+/* ---------------- 应用内 Toast 与深色玻璃确认框 ---------------- */
+function showToast(msg, type = "info", duration = 2600) {
+  const stack = $("#toast-stack");
+  if (!stack) return;
+  const el = document.createElement("div");
+  el.className = `toast-item ${type}`;
+  el.textContent = String(msg || "");
+  stack.appendChild(el);
+  requestAnimationFrame(() => el.classList.add("show"));
+  setTimeout(() => {
+    el.classList.remove("show");
+    el.classList.add("leaving");
+    setTimeout(() => el.remove(), 260);
+  }, duration);
+}
+
+function glassConfirm({ title = "确认操作", desc = "", confirmText = "确定", danger = false } = {}) {
+  const modal = $("#glass-confirm-modal");
+  if (!modal) return Promise.resolve(false);
+  const titleEl = $("#gc-title");
+  const descEl = $("#gc-desc");
+  const okBtn = $("#gc-ok");
+  const cancelBtn = $("#gc-cancel");
+  titleEl.textContent = title;
+  descEl.textContent = desc;
+  okBtn.textContent = confirmText;
+  okBtn.className = danger ? "mgmt-btn danger-step1 armed" : "mgmt-btn primary";
+  modal.classList.remove("hidden");
+
+  return new Promise((resolve) => {
+    let settled = false;
+    const done = (val) => {
+      if (settled) return;
+      settled = true;
+      modal.classList.add("hidden");
+      okBtn.onclick = null;
+      cancelBtn.onclick = null;
+      modal.onclick = null;
+      document.removeEventListener("keydown", onKey);
+      resolve(val);
+    };
+    const onKey = (e) => {
+      if (e.key === "Escape") done(false);
+      else if (e.key === "Enter") done(true);
+    };
+    okBtn.onclick = () => done(true);
+    cancelBtn.onclick = () => done(false);
+    modal.onclick = (e) => { if (e.target === modal) done(false); };
+    document.addEventListener("keydown", onKey);
+    setTimeout(() => okBtn.focus(), 40);
+  });
+}
+
 /* ---------------- 状态与全局缓存 ---------------- */
-let settings = { roots: [], sgdb_key: "", tray_on_close: false };
+let settings = { roots: [], sgdb_key: "", tray_on_close: false, close_action: "ask", home_mode: "sphere", ignored_games: [], pinned_games: [] };
 const homeState = {
   favOnly: false,
-  mode: localStorage.getItem("gsg-home-mode") || "sphere", // "sphere" | "grid"
+  memoryOnly: false,
+  memoryMode: "auto", // "auto" | "day" | "month"
+  mode: localStorage.getItem("gsg-home-mode") === "grid" ? "grid" : "sphere", // "sphere" | "grid"
   search: "",
   sort: "recent", // "recent" | "count" | "name"
 };
+const isHomeSubpage = () => homeState.favOnly || homeState.memoryOnly;
+let memorySummaryCache = null;
 const savedCols = parseInt(localStorage.getItem("gsg-grid-cols") || "3", 10);
 const gridState = {
   cols: (savedCols >= 1 && savedCols <= 5) ? savedCols : 3,
@@ -58,6 +120,8 @@ let lbDirty = false;                 // 灯箱里动过收藏或删除
 let lbWheelLock = 0;                 // 灯箱滚轮防抖时间戳
 let scanWasRunning = false;
 let coverWasRunning = false;
+let lastRevision = 0;
+let pendingRefresh = false;
 let pollTimers = [];
 let sphereCtl = null;                // 首页封面球控制器
 let dotFieldCtl = null;              // 平铺 / 详情页交互点阵背景
@@ -65,7 +129,7 @@ let dotFieldCtl = null;              // 平铺 / 详情页交互点阵背景
 function dotFieldShouldShow() {
   if (currentRoute === "game") return true;
   if (currentRoute !== "home") return false;
-  return homeState.favOnly || homeState.mode === "grid";
+  return isHomeSubpage() || homeState.mode === "grid";
 }
 
 function syncDotField() {
@@ -90,14 +154,36 @@ function ensureSharedBg(W, H) {
   sharedBgCtx.fillStyle = grad;
   sharedBgCtx.fillRect(0, 0, W, H);
 
-  sharedBgCtx.fillStyle = "rgba(255, 255, 255, 0.045)";
-  const maxDist = Math.max(W, H) * 0.54;
+  sharedBgCtx.fillStyle = "rgba(255, 255, 255, 0.055)";
+  const maxDist = Math.max(W, H) * 0.56;
   for (let gx = 14; gx < W; gx += 28) {
     for (let gy = 14; gy < H; gy += 28) {
       if (Math.hypot(gx - W / 2, gy - H / 2) < maxDist) {
         sharedBgCtx.fillRect(gx, gy, 1.2, 1.2);
       }
     }
+  }
+
+  // 预烘焙远景静谧星空点阵（确定性分布，零逐帧开销）
+  let seed = 1337;
+  const rnd = () => {
+    seed = (seed * 1664525 + 1013904223) >>> 0;
+    return seed / 4294967296;
+  };
+  for (let i = 0; i < 160; i++) {
+    const sx = rnd() * W;
+    const sy = rnd() * H;
+    const sr = 0.7 + rnd() * 1.1;
+    const sa = 0.14 + rnd() * 0.34;
+    const tint = rnd();
+    sharedBgCtx.fillStyle = tint > 0.82
+      ? `rgba(147, 197, 253, ${sa.toFixed(2)})`
+      : tint > 0.68
+        ? `rgba(196, 181, 253, ${sa.toFixed(2)})`
+        : `rgba(226, 232, 240, ${sa.toFixed(2)})`;
+    sharedBgCtx.beginPath();
+    sharedBgCtx.arc(sx, sy, sr, 0, Math.PI * 2);
+    sharedBgCtx.fill();
   }
   return sharedBgCanvas;
 }
@@ -113,7 +199,7 @@ function setAmbientRgb(rgb) {
 
 /* ---------------- 左上角按钮状态同步 ---------------- */
 function syncTopLeftButtons() {
-  const isDetailOrFav = currentRoute === "game" || (currentRoute === "home" && homeState.favOnly);
+  const isDetailOrFav = currentRoute === "game" || (currentRoute === "home" && isHomeSubpage());
   const backBtn = $("#btn-back");
   const modeBtn = $("#btn-view-mode");
 
@@ -154,8 +240,10 @@ function exitDetailToHome() {
   const go = () => {
     leavingDetail = false;
     returningGame = targetGame;
-    if (currentRoute === "home" && homeState.favOnly) {
+    if (currentRoute === "home" && isHomeSubpage()) {
       homeState.favOnly = false;
+      homeState.memoryOnly = false;
+      homeState.memoryMode = "auto";
       renderHomePage();
     } else {
       location.hash = "#/";
@@ -172,12 +260,14 @@ function exitDetailToHome() {
 
 /* 首页：3D 封面球 <-> Steam 平铺网格 丝滑切换（含平铺卡片向中心聚拢收起动画） */
 function toggleHomeViewMode() {
-  if (currentRoute !== "home" || homeState.favOnly || switchingView) return;
+  if (currentRoute !== "home" || isHomeSubpage() || switchingView) return;
   if (stopGridPreload) { stopGridPreload(); stopGridPreload = null; }
 
   const nextMode = homeState.mode === "grid" ? "sphere" : "grid";
   homeState.mode = nextMode;
+  settings.home_mode = nextMode;
   localStorage.setItem("gsg-home-mode", nextMode);
+  post("/api/settings", { home_mode: nextMode }).catch(() => {});
   syncTopLeftButtons();
   setAmbientRgb(null);
 
@@ -409,6 +499,7 @@ function renderHomePage(fromGridSwitch = false) {
   syncTopLeftButtons();
   syncDotField();
   if (homeState.favOnly) { renderFavHome(); return; }
+  if (homeState.memoryOnly) { renderMemoryHome(); return; }
 
   const renderByMode = (games) => {
     if (!settings.roots.length) { renderNoRoots(); return; }
@@ -438,7 +529,7 @@ function renderHomePage(fromGridSwitch = false) {
 
   view.innerHTML = `<div class="empty" style="padding-top:40vh"><div class="big">加载中…</div></div>`;
   api("/api/games").then((d) => {
-    if (currentRoute !== "home" || homeState.favOnly) return;
+    if (currentRoute !== "home" || isHomeSubpage()) return;
     cachedGames = d.games || [];
     renderByMode(cachedGames);
   }).catch((e) => {
@@ -486,6 +577,7 @@ function buildGameGrid(games) {
             <button data-v="recent" class="${homeState.sort === "recent" ? "on" : ""}">最近</button>
             <button data-v="count" class="${homeState.sort === "count" ? "on" : ""}">数量</button>
             <button data-v="name" class="${homeState.sort === "name" ? "on" : ""}">名称</button>
+            <button type="button" data-action="memory" id="btn-on-this-day" title="往昔 · 查看往年同日 / 同月截图回忆"><span>往昔</span><span class="seg-count hidden" id="lib-memory-count"></span></button>
           </div>
         </div>
       </div>
@@ -503,13 +595,13 @@ function buildGameGrid(games) {
     const q = homeState.search.trim().toLowerCase();
     let list = games.filter((g) => !q || g.name.toLowerCase().includes(q));
 
-    if (homeState.sort === "count") {
-      list.sort((a, b) => (b.count || 0) - (a.count || 0));
-    } else if (homeState.sort === "name") {
-      list.sort((a, b) => a.name.localeCompare(b.name, "zh-CN"));
-    } else {
-      list.sort((a, b) => String(b.last_at || "").localeCompare(String(a.last_at || "")));
-    }
+    list.sort((a, b) => {
+      const pDiff = (b.pinned ? 1 : 0) - (a.pinned ? 1 : 0);
+      if (pDiff !== 0) return pDiff;
+      if (homeState.sort === "count") return (b.count || 0) - (a.count || 0);
+      if (homeState.sort === "name") return a.name.localeCompare(b.name, "zh-CN");
+      return String(b.last_at || "").localeCompare(String(a.last_at || ""));
+    });
 
     countEl.textContent = q ? `匹配 ${list.length} / ${games.length} 款` : `${games.length} 款游戏`;
 
@@ -538,6 +630,7 @@ function buildGameGrid(games) {
       const isReturnTarget = backFrom && !REDUCED && g.name === backFrom;
       return `
         <div class="game-card${isReturnTarget ? " is-return-target" : ""}" data-game="${esc(g.name)}" style="--i:${i}${isReturnTarget ? "; opacity:0" : ""}">
+          ${g.pinned ? `<span class="game-pin-badge">置顶</span>` : ""}
           <div class="game-card-fallback">
             <span class="init">${esc(initChar)}</span>
             <span class="fname">${esc(g.name)}</span>
@@ -586,13 +679,45 @@ function buildGameGrid(games) {
     renderCards();
   });
 
-  $("#lib-sort").querySelectorAll("button").forEach((btn) => {
+  $("#lib-sort").querySelectorAll("button[data-v]").forEach((btn) => {
     btn.onclick = () => {
       homeState.sort = btn.dataset.v;
-      $("#lib-sort").querySelectorAll("button").forEach((b) => b.classList.toggle("on", b === btn));
+      $("#lib-sort").querySelectorAll("button[data-v]").forEach((b) => b.classList.toggle("on", b === btn));
       renderCards();
     };
   });
+
+  const memBtn = $("#btn-on-this-day");
+  if (memBtn) {
+    const applyMemSummary = (s) => {
+      if (!s || !memBtn.isConnected) return;
+      const cntEl = $("#lib-memory-count");
+      const dayCnt = s.day_count || 0;
+      const monthCnt = s.month_count || 0;
+      memBtn.classList.toggle("has-today", dayCnt > 0);
+      if (cntEl) {
+        if (dayCnt > 0) {
+          cntEl.textContent = String(dayCnt);
+          cntEl.classList.remove("hidden");
+        } else {
+          cntEl.classList.add("hidden");
+        }
+      }
+      if (dayCnt > 0) memBtn.title = `${s.date_label || "今天"} · 往年同日有 ${dayCnt} 张回忆`;
+      else if (monthCnt > 0) memBtn.title = `今日暂无往年截图 · ${s.month_label || "本月"}往年共有 ${monthCnt} 张`;
+    };
+    if (memorySummaryCache) applyMemSummary(memorySummaryCache);
+    api("/api/on-this-day?summary=1").then((s) => {
+      memorySummaryCache = s;
+      applyMemSummary(s);
+    }).catch(() => {});
+    memBtn.onclick = () => {
+      homeState.favOnly = false;
+      homeState.memoryOnly = true;
+      homeState.memoryMode = "auto";
+      renderHomePage();
+    };
+  }
 
   renderCards();
 
@@ -628,31 +753,152 @@ function renderFavHome() {
   });
 }
 
-const SPHERE_DEBUG = location.search.includes("e2e");
+function renderMemoryHome() {
+  syncTopLeftButtons();
+  syncDotField();
+  view.innerHTML = `<div class="empty" style="padding-top:40vh"><div class="big">加载中…</div></div>`;
+  api(`/api/on-this-day?mode=${enc(homeState.memoryMode || "auto")}`).then((d) => {
+    if (currentRoute !== "home" || !homeState.memoryOnly) return;
+    shots = d.shots || [];
+    const mode = d.mode === "month" ? "month" : "day";
+    const dayCnt = d.day_count || 0;
+    const monthCnt = d.month_count || 0;
+    const sub = mode === "day"
+      ? `${d.date_label || ""} · 往年同日 ${dayCnt} 张`
+      : `${d.month_label || ""} · 往年本月 ${monthCnt} 张${dayCnt === 0 ? "（同日暂无，已切至同月）" : ""}`;
 
-/* 居中裁 2:3 绘到固定 240×360 离屏画布，并把 1px 半透明白边一并烘焙 */
+    if (dayCnt === 0 && monthCnt === 0) {
+      view.innerHTML = `<div class="detail-root">
+        <div class="detail-bar">
+          <div class="detail-title-wrap">
+            <h2 class="detail-headline">往昔</h2>
+            <span class="detail-headline-sub">${esc(d.date_label || "")} · 暂无往年回忆</span>
+          </div>
+          <div class="detail-controls">
+            <button type="button" class="btn" id="btn-memory-back">返回游戏库</button>
+          </div>
+        </div>
+        <div class="empty-glass static"><div class="glass-card empty-card">
+          <span class="glow-badge">跨年回忆</span>
+          <div class="empty-title">还没有往年今日的截图</div>
+          <p>当前索引的截图都在 ${esc(d.year || "今年")} 拍摄；积累跨年截图后，这里会自动展示往年同日与同月的回忆。</p>
+        </div></div>
+      </div>`;
+      const backBtn = $("#btn-memory-back");
+      if (backBtn) backBtn.onclick = exitDetailToHome;
+      return;
+    }
+
+    view.innerHTML = `<div class="detail-root">
+      <div class="detail-bar">
+        <div class="detail-title-wrap">
+          <h2 class="detail-headline">往昔</h2>
+          <span class="detail-headline-sub">${esc(sub)}</span>
+        </div>
+        <div class="detail-controls">
+          ${colsControlHtml("detail-cols")}
+          <div class="seg" id="memory-scope">
+            <button type="button" data-v="day" class="${mode === "day" ? "on" : ""}">同日 (${dayCnt})</button>
+            <button type="button" data-v="month" class="${mode === "month" ? "on" : ""}">同月 (${monthCnt})</button>
+          </div>
+          ${shots.length > 1 ? `<button type="button" class="btn" id="btn-random-shot" title="随机看一张">🎲 随机</button>` : ""}
+          ${shots.length > 0 ? `<button type="button" class="btn" id="btn-memory-play" title="开启幻灯片轮播">▶ 轮播</button>` : ""}
+        </div>
+      </div>
+      ${shotGridHtml(shots, true, true)}
+    </div>`;
+
+    $("#memory-scope")?.querySelectorAll("button").forEach((b) => {
+      b.onclick = () => {
+        homeState.memoryMode = b.dataset.v;
+        renderMemoryHome();
+      };
+    });
+    const playBtn = $("#btn-memory-play");
+    if (playBtn) {
+      playBtn.onclick = () => {
+        if (!shots.length) return;
+        lbDirty = false;
+        openLightbox(shots, 0, true);
+        toggleLbPlay();
+      };
+    }
+    bindDetailBarControls(shots, true);
+    bindShotGrid(shots, true);
+  }).catch((e) => {
+    glassEmpty("加载失败", esc(e.message), "");
+  });
+}
+
+const SPHERE_DEBUG = location.search.includes("e2e");
+const SPRITE_W = 240;
+const SPRITE_H = 360;
+const SPRITE_PAD = 14;
+const SPRITE_R = 14;
+
+/* 居中裁 2:3 绘到离屏画布，一并烘焙圆角、柔和阴影、顶部高光与玻璃内描边（零逐帧开销） */
 function bakeCoverSprite(img, gameName, isError) {
   const cv = document.createElement("canvas");
-  cv.width = 240; cv.height = 360;
+  cv.width = SPRITE_W + SPRITE_PAD * 2;
+  cv.height = SPRITE_H + SPRITE_PAD * 2;
   const c = cv.getContext("2d");
+  const x = SPRITE_PAD, y = SPRITE_PAD, w = SPRITE_W, h = SPRITE_H, r = SPRITE_R;
+
+  // 1) 柔和环境投影（只在离屏烘焙一次）
+  c.save();
+  c.shadowColor = "rgba(0, 0, 0, 0.62)";
+  c.shadowBlur = 15;
+  c.shadowOffsetY = 6;
+  c.fillStyle = "#0b0d13";
+  c.beginPath();
+  c.roundRect(x, y, w, h, r);
+  c.fill();
+  c.restore();
+
+  // 2) 圆角裁剪封面 + 顶部微光 + 底部暗角
+  c.save();
+  c.beginPath();
+  c.roundRect(x, y, w, h, r);
+  c.clip();
   if (img && !isError && img.naturalWidth > 0) {
     const sw = img.naturalWidth, sh = img.naturalHeight, target = 2 / 3;
     let sx, sy, cw, ch;
     if (sw / sh > target) { ch = sh; cw = sh * target; sx = (sw - cw) / 2; sy = 0; }
     else { cw = sw; ch = sw / target; sx = 0; sy = (sh - ch) / 2; }
-    c.drawImage(img, sx, sy, cw, ch, 0, 0, 240, 360);
+    c.drawImage(img, sx, sy, cw, ch, x, y, w, h);
   } else {
-    c.fillStyle = "#12151e"; c.fillRect(0, 0, 240, 360);
+    c.fillStyle = "#12151e";
+    c.fillRect(x, y, w, h);
     if (isError) {
       c.fillStyle = "#2c3342";
       c.font = '700 96px "Segoe UI", "Microsoft YaHei", sans-serif';
       c.textAlign = "center"; c.textBaseline = "middle";
-      c.fillText([...(gameName || "?")][0] || "?", 120, 180);
+      c.fillText([...(gameName || "?")][0] || "?", x + w / 2, y + h / 2);
     }
   }
-  c.strokeStyle = "rgba(255,255,255,0.16)";
-  c.lineWidth = 1;
-  c.strokeRect(0.5, 0.5, 239, 359);
+  const sheen = c.createLinearGradient(0, y, 0, y + 96);
+  sheen.addColorStop(0, "rgba(255, 255, 255, 0.10)");
+  sheen.addColorStop(1, "rgba(255, 255, 255, 0)");
+  c.fillStyle = sheen;
+  c.fillRect(x, y, w, 96);
+
+  const vig = c.createLinearGradient(0, y + h - 88, 0, y + h);
+  vig.addColorStop(0, "rgba(0, 0, 0, 0)");
+  vig.addColorStop(1, "rgba(4, 6, 10, 0.28)");
+  c.fillStyle = vig;
+  c.fillRect(x, y + h - 88, w, 88);
+  c.restore();
+
+  // 3) 烟熏玻璃渐变内描边（左上受光更亮）
+  const rim = c.createLinearGradient(x, y, x + w, y + h);
+  rim.addColorStop(0, "rgba(255, 255, 255, 0.30)");
+  rim.addColorStop(0.45, "rgba(255, 255, 255, 0.12)");
+  rim.addColorStop(1, "rgba(255, 255, 255, 0.06)");
+  c.strokeStyle = rim;
+  c.lineWidth = 1.25;
+  c.beginPath();
+  c.roundRect(x + 0.6, y + 0.6, w - 1.2, h - 1.2, r - 0.5);
+  c.stroke();
   return cv;
 }
 
@@ -662,7 +908,7 @@ function extractDominantRgb(spriteCanvas) {
     const c = document.createElement("canvas");
     c.width = 8; c.height = 12;
     const cx = c.getContext("2d", { willReadFrequently: true });
-    cx.drawImage(spriteCanvas, 0, 0, 8, 12);
+    cx.drawImage(spriteCanvas, SPRITE_PAD, SPRITE_PAD, SPRITE_W, SPRITE_H, 0, 0, 8, 12);
     const d = cx.getImageData(0, 0, 8, 12).data;
     let r = 0, g = 0, b = 0, total = 0;
     for (let i = 0; i < d.length; i += 4) {
@@ -761,19 +1007,54 @@ function buildSphere(games, withEnterAnim = false) {
       game: g, dir: fibPoint(i, N),
       sprite: spriteMap.get(g.name) || null,
       vis: { x: 0, y: 0, size: 0, alpha: 0 },
+      hoverAmt: 0,
       rect: null, delay: i * Math.min(45, 900 / N),
     };
   });
 
   let curGlow = [36, 76, 152];
   let targetGlow = [36, 76, 152];
-  const dust = Array.from({ length: 45 }, () => ({
-    x: (Math.random() - 0.5) * 2.6,
-    y: (Math.random() - 0.5) * 2.6,
-    z: (Math.random() - 0.5) * 2.6,
-    r: 0.8 + Math.random() * 1.4,
-    a: 0.16 + Math.random() * 0.34,
-  }));
+  const glowCanvas = document.createElement("canvas");
+  glowCanvas.width = 256;
+  glowCanvas.height = 256;
+  const glowCtx = glowCanvas.getContext("2d");
+  let lastGlowKey = "";
+
+  // 预烘焙 3 种星点离屏贴图（彻底避免逐帧 beginPath/arc 几何光栅化掉帧）
+  const starSprites = ["#e2e8f0", "#bfdbfe", "#ddd6fe"].map((hex) => {
+    const cv = document.createElement("canvas");
+    cv.width = 20;
+    cv.height = 20;
+    const sc = cv.getContext("2d");
+    const g = sc.createRadialGradient(10, 10, 0, 10, 10, 10);
+    const rgb = hex === "#bfdbfe" ? "191,219,254" : hex === "#ddd6fe" ? "221,214,254" : "226,232,240";
+    g.addColorStop(0, `rgba(${rgb}, 1)`);
+    g.addColorStop(0.28, `rgba(${rgb}, 0.85)`);
+    g.addColorStop(0.55, `rgba(${rgb}, 0.22)`);
+    g.addColorStop(1, `rgba(${rgb}, 0)`);
+    sc.fillStyle = g;
+    sc.fillRect(0, 0, 20, 20);
+    return cv;
+  });
+
+  const dust = Array.from({ length: 84 }, () => {
+    const u = Math.random() * 2 - 1;
+    const theta = Math.random() * Math.PI * 2;
+    const rad = 1.18 + Math.random() * 1.15;
+    const ring = Math.sqrt(1 - u * u);
+    const bright = Math.random() > 0.76;
+    const tIdx = Math.random() > 0.75 ? 1 : Math.random() > 0.65 ? 2 : 0;
+    return {
+      x: Math.cos(theta) * ring * rad,
+      y: u * rad,
+      z: Math.sin(theta) * ring * rad,
+      r: bright ? 2.4 + Math.random() * 1.4 : 1.3 + Math.random() * 1.1,
+      a: bright ? 0.55 + Math.random() * 0.4 : 0.26 + Math.random() * 0.36,
+      ph: Math.random() * Math.PI * 2,
+      spd: 0.0014 + Math.random() * 0.0018,
+      spr: starSprites[tIdx],
+    };
+  });
 
   let vel = { x: 0, y: 0 };
   // 屏幕空间朝向矩阵（行主序）；拖拽增量左乘，任意角度下都沿屏幕横/纵轴旋转
@@ -822,7 +1103,10 @@ function buildSphere(games, withEnterAnim = false) {
 
   let dragging = false, lastX = 0, lastY = 0, path = 0, movedFar = false;
   let sawPointer = false;
-  let expandPlane = null, navigating = false;
+  let expandPlane = null, hoverPlane = null, navigating = false;
+  const dragTrail = [];
+  const dragSens = () => 4.2 / Math.max(200, Math.min(W, H) * 0.37);
+  const clampVel = (v) => Math.max(-24, Math.min(24, v));
 
   function localXY(e) {
     const r = canvas.getBoundingClientRect();
@@ -835,14 +1119,17 @@ function buildSphere(games, withEnterAnim = false) {
   function onDown(e) {
     if (phase === "expand") return;
     if (e.button !== 0) return;
+    hoverPlane = null;
     lastInteractAt = performance.now();
     vel.x = 0; vel.y = 0;
+    dragTrail.length = 0;
     hintEl.classList.remove("show"); hintEl.classList.add("gone");
     if (phase !== "live") fastForward();
     dragging = true; movedFar = false; path = 0;
     lastX = e.clientX; lastY = e.clientY;
     try { canvas.setPointerCapture(e.pointerId); } catch (err) { /* ignore */ }
     stage.classList.add("grabbing");
+    canvas.style.cursor = "grabbing";
   }
   function onMove(e) {
     if (dragging) {
@@ -850,24 +1137,43 @@ function buildSphere(games, withEnterAnim = false) {
       lastX = e.clientX; lastY = e.clientY;
       path += Math.abs(dx) + Math.abs(dy);
       if (path > 8) movedFar = true;
-      vel.x += dx * 0.0011;
-      // 纵向取反：向下拖动时球面也应向下走（跟手），而不是反向
-      vel.y -= dy * 0.0011;
+      const sens = dragSens();
+      // 跟手 1:1 实时旋转，同时记录最近 90ms 轨迹用于松手惯性
+      rot = mat3Mul(mat3RotY(dx * sens), mat3Mul(mat3RotX(-dy * sens), rot));
+      const nowT = performance.now();
+      dragTrail.push({ t: nowT, dx, dy });
+      while (dragTrail.length && nowT - dragTrail[0].t > 90) dragTrail.shift();
     } else {
       const l = localXY(e);
       updateHover(l.x, l.y);
     }
   }
   function onUp(e) {
-    if (e.button !== undefined && e.button !== 0) return;
+    if (e.type !== "pointercancel" && e.button !== undefined && e.button !== 0) return;
+    const wasDragging = dragging;
     dragging = false;
-    lastInteractAt = performance.now();
+    const nowT = performance.now();
+    lastInteractAt = nowT;
     stage.classList.remove("grabbing");
-    if (phase !== "live" || movedFar || path >= 10) return;
+    canvas.style.cursor = "grab";
+    if (wasDragging && e.type !== "pointercancel") {
+      while (dragTrail.length && nowT - dragTrail[0].t > 90) dragTrail.shift();
+      if (dragTrail.length && nowT - dragTrail[dragTrail.length - 1].t < 65) {
+        let sumDx = 0, sumDy = 0;
+        for (const s of dragTrail) { sumDx += s.dx; sumDy += s.dy; }
+        const span = Math.max(0.016, (nowT - dragTrail[0].t) / 1000);
+        const sens = dragSens();
+        vel.x = clampVel((sumDx * sens) / span * 1.35);
+        vel.y = clampVel((-sumDy * sens) / span * 1.35);
+      }
+    }
+    dragTrail.length = 0;
+    if (e.type === "pointercancel" || phase !== "live" || movedFar || path >= 10) return;
     const l = localXY(e);
     const hit = pick(l.x, l.y);
     if (hit && hit.rect && hit.rect.z > 0.05) {
       expandPlane = hit;
+      hoverPlane = null;
       phase = "expand";
       phaseT0 = performance.now();
       for (const q of planes) q.from = { ...q.vis };
@@ -880,10 +1186,11 @@ function buildSphere(games, withEnterAnim = false) {
   function onWheel(e) {
     e.preventDefault();
     lastInteractAt = performance.now();
-    vel.x += (e.deltaY || 0) * 0.0002;
+    vel.x = clampVel(vel.x + (e.deltaY || 0) * 0.016);
   }
   function onLeave() {
     if (!dragging) {
+      hoverPlane = null;
       setCap(null);
       targetGlow = [36, 76, 152];
     }
@@ -892,6 +1199,7 @@ function buildSphere(games, withEnterAnim = false) {
   canvas.addEventListener("pointerdown", (e) => { markPointer(); onDown(e); });
   canvas.addEventListener("pointermove", (e) => { markPointer(); onMove(e); });
   canvas.addEventListener("pointerup", onUp);
+  canvas.addEventListener("pointercancel", onUp);
   canvas.addEventListener("mousedown", onMouseDown);
   canvas.addEventListener("mousemove", onMouseMove);
   canvas.addEventListener("mouseup", onMouseUp);
@@ -922,6 +1230,7 @@ function buildSphere(games, withEnterAnim = false) {
   }
   function updateHover(x, y) {
     if (phase === "expand" || phase === "return") {
+      hoverPlane = null;
       setCap(null);
       targetGlow = [36, 76, 152];
       canvas.style.cursor = "default";
@@ -929,11 +1238,13 @@ function buildSphere(games, withEnterAnim = false) {
     }
     const hit = pick(x, y);
     if (hit && hit.rect && hit.rect.z > 0.05) {
+      hoverPlane = hit;
       const g = hit.game;
       if (hit.sprite && hit.sprite.rgb) targetGlow = hit.sprite.rgb;
       setCap({ name: g.name, sub: `${g.count} 张 · 最近 ${g.last_at ? g.last_at.slice(0, 10) : "—"}` });
       canvas.style.cursor = "pointer";
     } else {
+      hoverPlane = null;
       setCap(null);
       targetGlow = [36, 76, 152];
       const nearCenter = Math.hypot(x - W / 2, y - H / 2) < Math.min(W, H) * 0.25;
@@ -941,10 +1252,12 @@ function buildSphere(games, withEnterAnim = false) {
     }
   }
 
-  let alive = true, raf = 0;
+  let alive = true, raf = 0, prevNow = performance.now();
   function frame(now) {
-    if (!alive) return;
+    if (!alive || document.hidden) { raf = 0; return; }
     raf = requestAnimationFrame(frame);
+    const dt = Math.min(0.05, Math.max(0.001, (now - prevNow) / 1000));
+    prevNow = now;
     if (SPHERE_DEBUG) {
       stage.dataset.tick = (parseInt(stage.dataset.tick || "0", 10) + 1) + "";
     }
@@ -968,45 +1281,62 @@ function buildSphere(games, withEnterAnim = false) {
       hintEl.classList.add("show");
     }
 
-    vel.x *= 0.94; vel.y *= 0.94;
-    const idleFor = now - lastInteractAt;
-    if (phase === "live" && !dragging && idleFor > 1000) {
-      const spin = 0.0013 * Math.min(1, (idleFor - 1000) / 800);
-      rot = mat3Mul(mat3RotY(spin), rot);
-    }
-    if (vel.x || vel.y) {
-      // 左乘屏幕空间增量：水平绕屏幕 Y，垂直绕屏幕 X
-      rot = mat3Mul(mat3RotY(vel.x), mat3Mul(mat3RotX(vel.y), rot));
+    if (!dragging) {
+      const damp = Math.exp(-1.55 * dt);
+      vel.x *= damp;
+      vel.y *= damp;
+      if (Math.abs(vel.x) < 0.005) vel.x = 0;
+      if (Math.abs(vel.y) < 0.005) vel.y = 0;
+      if (vel.x || vel.y) {
+        // 左乘屏幕空间增量：水平绕屏幕 Y，垂直绕屏幕 X（帧率无关角速度积分）
+        rot = mat3Mul(mat3RotY(vel.x * dt), mat3Mul(mat3RotX(vel.y * dt), rot));
+        lastInteractAt = now;
+      } else {
+        const idleFor = now - lastInteractAt;
+        if (phase === "live" && idleFor > 1000) {
+          const spin = 0.16 * dt * Math.min(1, (idleFor - 1000) / 800);
+          rot = mat3Mul(mat3RotY(spin), rot);
+        }
+      }
     }
 
-    const R = Math.min(W, H) * 0.36;
-    const persp = 3.1;
+    const R = Math.min(W, H) * 0.37;
+    const persp = 2.8;
     const shrink = N <= 36 ? 1 : Math.sqrt(36 / N);
-    const planeH = Math.min(W, H) * 0.235 * shrink;
+    const planeH = Math.min(W, H) * 0.22 * shrink;
 
     ctx.drawImage(bgCanvas, 0, 0, W, H);
 
-    curGlow[0] += (targetGlow[0] - curGlow[0]) * 0.06;
-    curGlow[1] += (targetGlow[1] - curGlow[1]) * 0.06;
-    curGlow[2] += (targetGlow[2] - curGlow[2]) * 0.06;
+    const glowLerp = 1 - Math.exp(-3.8 * dt);
+    curGlow[0] += (targetGlow[0] - curGlow[0]) * glowLerp;
+    curGlow[1] += (targetGlow[1] - curGlow[1]) * glowLerp;
+    curGlow[2] += (targetGlow[2] - curGlow[2]) * glowLerp;
+    const gr = curGlow[0] | 0, gg = curGlow[1] | 0, gb = curGlow[2] | 0;
+    const glowKey = `${gr},${gg},${gb}`;
+    if (glowKey !== lastGlowKey) {
+      lastGlowKey = glowKey;
+      glowCtx.clearRect(0, 0, 256, 256);
+      const gGrad = glowCtx.createRadialGradient(128, 128, 0, 128, 128, 128);
+      gGrad.addColorStop(0, `rgba(${gr}, ${gg}, ${gb}, 0.22)`);
+      gGrad.addColorStop(1, "rgba(0, 0, 0, 0)");
+      glowCtx.fillStyle = gGrad;
+      glowCtx.fillRect(0, 0, 256, 256);
+    }
     const glowR = Math.min(W, H) * 0.5;
-    const gGrad = ctx.createRadialGradient(W / 2, H / 2, 0, W / 2, H / 2, glowR);
-    gGrad.addColorStop(0, `rgba(${curGlow[0] | 0}, ${curGlow[1] | 0}, ${curGlow[2] | 0}, 0.22)`);
-    gGrad.addColorStop(1, "rgba(0, 0, 0, 0)");
-    ctx.fillStyle = gGrad;
-    ctx.fillRect(W / 2 - glowR, H / 2 - glowR, glowR * 2, glowR * 2);
+    ctx.drawImage(glowCanvas, W / 2 - glowR, H / 2 - glowR, glowR * 2, glowR * 2);
 
-    ctx.fillStyle = "#cbd5e1";
     for (const pt of dust) {
       const x1 = rot[0] * pt.x + rot[1] * pt.y + rot[2] * pt.z;
       const y1 = rot[3] * pt.x + rot[4] * pt.y + rot[5] * pt.z;
       const z1 = rot[6] * pt.x + rot[7] * pt.y + rot[8] * pt.z;
       const s = 2.8 / (3.4 - z1);
       if (s <= 0) continue;
-      ctx.globalAlpha = pt.a * Math.min(1, s * 0.7);
-      ctx.beginPath();
-      ctx.arc(W / 2 + x1 * R * 1.15 * s, H / 2 + y1 * R * 1.15 * s, pt.r * s, 0, Math.PI * 2);
-      ctx.fill();
+      const tw = 0.72 + 0.28 * Math.sin(now * pt.spd + pt.ph);
+      ctx.globalAlpha = Math.min(0.95, pt.a * tw * Math.min(1.1, 0.55 + s * 0.45));
+      const sx = W / 2 + x1 * R * 1.12 * s;
+      const sy = H / 2 + y1 * R * 1.12 * s;
+      const sz = pt.r * Math.max(0.7, s * 0.9) * 3.2;
+      ctx.drawImage(pt.spr, sx - sz * 0.5, sy - sz * 0.5, sz, sz);
     }
     ctx.globalAlpha = 1;
 
@@ -1018,11 +1348,13 @@ function buildSphere(games, withEnterAnim = false) {
       const y1 = rot[3] * d.x + rot[4] * d.y + rot[5] * d.z;
       const z1 = rot[6] * d.x + rot[7] * d.y + rot[8] * d.z;
       const s = persp / (persp - z1);
+      const tAlpha = Math.max(0, Math.min(1, (z1 + 0.2) / 0.95));
+      const smoothAlpha = tAlpha * tAlpha * (3 - 2 * tAlpha);
       p.target = {
         x: W / 2 + x1 * R * s,
         y: H / 2 + y1 * R * s,
         size: planeH * s,
-        alpha: z1 > 0 ? 0.35 + 0.65 * z1 : 0.1,
+        alpha: 0.05 + 0.95 * Math.pow(smoothAlpha, 1.35),
         z: z1,
       };
     }
@@ -1163,16 +1495,48 @@ function buildSphere(games, withEnterAnim = false) {
     for (const { p } of drawList) {
       const v = p.vis;
       if (v.alpha <= 0.01 || v.size < 8) continue;
+      const targetHover = (phase === "live" && p === hoverPlane && !dragging) ? 1 : 0;
+      p.hoverAmt += (targetHover - p.hoverAmt) * 0.18;
+      if (p.hoverAmt < 0.002) p.hoverAmt = 0;
+
       const w = v.size * (2 / 3), h = v.size;
-      const x0 = v.x - w / 2, y0 = v.y - h / 2;
       p.rect = { sx: v.x, sy: v.y, w, h, z: v.z };
-      ctx.globalAlpha = Math.min(1, v.alpha);
+
+      const lift = 1 + 0.055 * p.hoverAmt;
+      const dw = w * lift, dh = h * lift;
+      const x0 = v.x - dw / 2, y0 = v.y - dh / 2;
+      const rad = dh * (SPRITE_R / SPRITE_H);
+
+      ctx.globalAlpha = Math.min(1, v.alpha + 0.25 * p.hoverAmt);
       const spr = p.sprite;
       if (spr && spr.ready && spr.sprite) {
-        ctx.drawImage(spr.sprite, x0, y0, w, h);
+        const px = dw * (SPRITE_PAD / SPRITE_W);
+        const py = dh * (SPRITE_PAD / SPRITE_H);
+        ctx.drawImage(spr.sprite, x0 - px, y0 - py, dw + px * 2, dh + py * 2);
+        if (p.hoverAmt > 0.01 && spr.rgb) {
+          const [r, g, b] = spr.rgb;
+          ctx.globalAlpha = 0.55 * p.hoverAmt;
+          ctx.strokeStyle = `rgba(${r}, ${g}, ${b}, 0.9)`;
+          ctx.lineWidth = 2;
+          ctx.beginPath();
+          ctx.roundRect(x0, y0, dw, dh, rad);
+          ctx.stroke();
+
+          ctx.globalAlpha = 0.35 * p.hoverAmt;
+          ctx.strokeStyle = "rgba(255, 255, 255, 0.9)";
+          ctx.lineWidth = 1;
+          ctx.beginPath();
+          ctx.roundRect(x0 + 0.5, y0 + 0.5, dw - 1, dh - 1, Math.max(1, rad - 0.5));
+          ctx.stroke();
+        }
       } else {
         ctx.fillStyle = "#12151e";
-        ctx.fillRect(x0, y0, w, h);
+        ctx.beginPath();
+        ctx.roundRect(x0, y0, dw, dh, rad);
+        ctx.fill();
+        ctx.strokeStyle = "rgba(255, 255, 255, 0.12)";
+        ctx.lineWidth = 1;
+        ctx.stroke();
       }
       ctx.globalAlpha = 1;
     }
@@ -1186,12 +1550,34 @@ function buildSphere(games, withEnterAnim = false) {
   }
   raf = requestAnimationFrame(frame);
 
+  let hiddenAt = 0;
+  function onVisibilityChange() {
+    if (!alive) return;
+    if (document.hidden) {
+      hiddenAt = performance.now();
+      if (raf) { cancelAnimationFrame(raf); raf = 0; }
+    } else {
+      if (hiddenAt) {
+        const dt = performance.now() - hiddenAt;
+        phaseT0 += dt;
+        enterT0 += dt;
+        fadeT0 += dt;
+        lastInteractAt += dt;
+        hiddenAt = 0;
+      }
+      prevNow = performance.now();
+      if (!raf) raf = requestAnimationFrame(frame);
+    }
+  }
+
   function destroy() {
     alive = false;
-    cancelAnimationFrame(raf);
+    if (raf) cancelAnimationFrame(raf);
+    document.removeEventListener("visibilitychange", onVisibilityChange);
     window.removeEventListener("resize", resize);
     setAmbientRgb(null);
   }
+  document.addEventListener("visibilitychange", onVisibilityChange);
   window.addEventListener("resize", resize);
   return {
     destroy,
@@ -1204,11 +1590,49 @@ function buildSphere(games, withEnterAnim = false) {
   };
 }
 
-/* ---------------- 截图网格（每行 1~5 列可调 + 快捷删除 & 打开文件夹） ---------------- */
+/* ---------------- 截图网格（每行 1~5 列可调 + 时间轴分组 + 快捷删除 & 打开文件夹） ---------------- */
 const ICON_FOLDER_SVG = `<svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"></path></svg>`;
 const ICON_TRASH_SVG = `<svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="3 6 5 6 21 6"></polyline><path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"></path></svg>`;
+const ICON_COPY_SVG = `<svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="9" y="9" width="13" height="13" rx="2" ry="2"></rect><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"></path></svg>`;
 
-function shotGridHtml(list, showGame) {
+function colsControlHtml(id) {
+  return `<div class="seg detail-cols-seg" id="${id}" title="每行显示列数">` +
+    [1, 2, 3, 4, 5].map((c) => `<button type="button" data-c="${c}" class="${gridState.cols === c ? "on" : ""}">${c}</button>`).join("") +
+    `</div>`;
+}
+
+function applyGridCols(c) {
+  if (!(c >= 1 && c <= 5)) return;
+  gridState.cols = c;
+  localStorage.setItem("gsg-grid-cols", String(c));
+  document.querySelectorAll("#detail-cols button, #shot-cols button").forEach((b) => {
+    b.classList.toggle("on", +b.dataset.c === c);
+  });
+  view.querySelectorAll(".detail-grid").forEach((g) => {
+    g.style.setProperty("--cols", String(c));
+    g.classList.toggle("cols-1", c === 1);
+    g.querySelectorAll(".tile img").forEach((img) => {
+      const raw = img.getAttribute("src") || "";
+      if (c === 1 && raw.startsWith("/thumb?path=")) {
+        img.src = raw.replace("/thumb?path=", "/image?path=");
+      } else if (c !== 1 && raw.startsWith("/image?path=")) {
+        img.src = raw.replace("/image?path=", "/thumb?path=");
+      }
+    });
+  });
+}
+
+function monthOfShot(s) {
+  const m = String(s.taken_at || "").match(/^(\d{4})-(\d{2})/);
+  return m ? `${m[1]}-${m[2]}` : "unknown";
+}
+
+function formatMonthLabel(ym) {
+  const m = ym.match(/^(\d{4})-(\d{2})$/);
+  return m ? `${m[1]} 年 ${parseInt(m[2], 10)} 月` : "未知日期";
+}
+
+function shotGridHtml(list, showGame, withTimeline = false) {
   if (!list.length) {
     return `<div class="empty-glass static"><div class="glass-card empty-card">
       <span class="glow-badge">空空如也</span>
@@ -1216,8 +1640,27 @@ function shotGridHtml(list, showGame) {
       <p>${showGame ? "在截图卡片右上角点 ♥ 收藏，就会出现在这里。" : "当前筛选条件下没有可显示的截图。"}</p></div></div>`;
   }
   const oneCol = gridState.cols === 1;
-  return `<div class="detail-grid ${oneCol ? "cols-1" : ""}" style="--cols:${gridState.cols}">` + list.map((s, i) => `
-    <figure class="tile" data-i="${i}" style="--i:${i}">
+  const monthCounts = new Map();
+  if (withTimeline) {
+    for (const s of list) {
+      const ym = monthOfShot(s);
+      monthCounts.set(ym, (monthCounts.get(ym) || 0) + 1);
+    }
+  }
+  const showTimeline = withTimeline && monthCounts.size > 0;
+  let lastYm = null;
+  let html = `<div class="detail-grid ${oneCol ? "cols-1" : ""}" style="--cols:${gridState.cols}">`;
+  for (let i = 0; i < list.length; i++) {
+    const s = list[i];
+    if (showTimeline) {
+      const ym = monthOfShot(s);
+      if (ym !== lastYm) {
+        lastYm = ym;
+        html += `<div class="timeline-sep" data-ym="${esc(ym)}"><span>${esc(formatMonthLabel(ym))}</span><span class="timeline-line"></span><span class="timeline-cnt">${monthCounts.get(ym)} 张</span></div>`;
+      }
+    }
+    html += `
+    <figure class="tile" data-i="${i}" data-ym="${esc(monthOfShot(s))}" style="--i:${i}">
       <div class="shot" data-i="${i}">
         <img loading="lazy" decoding="async" src="${oneCol ? "/image?path=" + enc(s.path) : "/thumb?path=" + enc(s.path)}" alt="">
         <span class="heart ${s.fav ? "on" : ""}" data-i="${i}" title="收藏">♥</span>
@@ -1228,7 +1671,9 @@ function shotGridHtml(list, showGame) {
       <figcaption title="${esc(fileName(s.path))}">
         <div class="tile-sub">${showGame ? esc(s.game) + " · " : ""}${esc(s.taken_at || "—")}</div>
       </figcaption>
-    </figure>`).join("") + `</div>`;
+    </figure>`;
+  }
+  return html + `</div>`;
 }
 
 async function openShotFolder(shotPath) {
@@ -1236,7 +1681,17 @@ async function openShotFolder(shotPath) {
   try {
     await post("/api/shots/open-folder", { path: shotPath });
   } catch (err) {
-    alert("打开所在文件夹失败：" + err.message);
+    showToast("打开所在文件夹失败：" + err.message, "err");
+  }
+}
+
+async function copyShotToClipboard(shotPath) {
+  if (!shotPath) return;
+  try {
+    await post("/api/shots/copy", { path: shotPath });
+    showToast("已复制原图到剪贴板", "ok");
+  } catch (err) {
+    showToast("复制失败：" + err.message, "err");
   }
 }
 
@@ -1250,10 +1705,29 @@ function updateDetailHeadlineCount(count) {
   }
 }
 
+function syncTimelineSeparators() {
+  const grid = view.querySelector(".detail-grid");
+  if (!grid) return;
+  const counts = new Map();
+  grid.querySelectorAll(".tile").forEach((t) => {
+    const ym = t.dataset.ym || "unknown";
+    counts.set(ym, (counts.get(ym) || 0) + 1);
+  });
+  grid.querySelectorAll(".timeline-sep").forEach((sep) => {
+    const cnt = counts.get(sep.dataset.ym) || 0;
+    if (!cnt) sep.remove();
+    else {
+      const cntEl = sep.querySelector(".timeline-cnt");
+      if (cntEl) cntEl.textContent = `${cnt} 张`;
+    }
+  });
+}
+
 function removeShotFromDomAndList(list, idx, showGame) {
   const removed = list[idx];
   list.splice(idx, 1);
   cachedGames = null;
+  memorySummaryCache = null;
   if (removed) {
     const prefix = removed.game + "::";
     for (const key of [...globalSpriteCache.keys()]) {
@@ -1272,6 +1746,7 @@ function removeShotFromDomAndList(list, idx, showGame) {
 
   const tile = view.querySelector(`.tile[data-i="${idx}"]`);
   if (tile) tile.remove();
+  syncTimelineSeparators();
 
   // 重新同步剩余卡片的索引
   view.querySelectorAll(".tile").forEach((t, newIdx) => {
@@ -1294,6 +1769,7 @@ async function deleteShot(list, idx, btnEl, showGame) {
   }
   try {
     await post("/api/shots/delete", { path: s.path, delete_file: true, confirmed: true });
+    showToast("已移入系统回收站", "ok");
     const tile = view.querySelector(`.tile[data-i="${idx}"]`);
     if (tile && !REDUCED) {
       tile.classList.add("removing");
@@ -1303,7 +1779,7 @@ async function deleteShot(list, idx, btnEl, showGame) {
     }
     return true;
   } catch (err) {
-    alert("删除截图失败：" + err.message);
+    showToast("删除截图失败：" + err.message, "err");
     if (btnEl) {
       btnEl.disabled = false;
       btnEl.classList.remove("armed");
@@ -1392,24 +1868,7 @@ const ShotContextMenu = (() => {
     menu.addEventListener("click", async (e) => {
       const colBtn = e.target.closest("#shot-cols button");
       if (colBtn) {
-        const c = parseInt(colBtn.dataset.c, 10);
-        if (c >= 1 && c <= 5) {
-          gridState.cols = c;
-          localStorage.setItem("gsg-grid-cols", String(c));
-          syncCols();
-          view.querySelectorAll(".detail-grid").forEach((g) => {
-            g.style.setProperty("--cols", String(c));
-            g.classList.toggle("cols-1", c === 1);
-            g.querySelectorAll(".tile img").forEach((img) => {
-              const raw = img.getAttribute("src") || "";
-              if (c === 1 && raw.startsWith("/thumb?path=")) {
-                img.src = raw.replace("/thumb?path=", "/image?path=");
-              } else if (c !== 1 && raw.startsWith("/image?path=")) {
-                img.src = raw.replace("/image?path=", "/thumb?path=");
-              }
-            });
-          });
-        }
+        applyGridCols(parseInt(colBtn.dataset.c, 10));
         return;
       }
       const item = e.target.closest(".ctx-item");
@@ -1487,6 +1946,23 @@ function bindShotGrid(list, showGame = false) {
   }
 }
 
+function bindDetailBarControls(list, showGame) {
+  const colsEl = $("#detail-cols");
+  if (colsEl) {
+    colsEl.querySelectorAll("button").forEach((b) => {
+      b.onclick = () => applyGridCols(parseInt(b.dataset.c, 10));
+    });
+  }
+  const randBtn = $("#btn-random-shot");
+  if (randBtn) {
+    randBtn.onclick = () => {
+      if (!list.length) return;
+      lbDirty = false;
+      openLightbox(list, Math.floor(Math.random() * list.length), showGame);
+    };
+  }
+}
+
 function renderShotGrid(list, title, sub, showGame) {
   view.innerHTML = `<div class="detail-root">
     <div class="detail-bar">
@@ -1494,8 +1970,13 @@ function renderShotGrid(list, title, sub, showGame) {
         <h2 class="detail-headline">${esc(title)}</h2>
         <span class="detail-headline-sub">${esc(sub || "")}</span>
       </div>
+      <div class="detail-controls">
+        ${colsControlHtml("detail-cols")}
+        ${list.length > 1 ? `<button type="button" class="btn" id="btn-random-shot" title="随机看一张">🎲 随机</button>` : ""}
+      </div>
     </div>
-    ${shotGridHtml(list, showGame)}</div>`;
+    ${shotGridHtml(list, showGame, true)}</div>`;
+  bindDetailBarControls(list, showGame);
   bindShotGrid(list, showGame);
 }
 
@@ -1508,6 +1989,7 @@ async function renderGamePage() {
   try {
     const d = await api(`/api/games/${enc(name)}/shots?sort=${gameState.sort}&fav=${gameState.favOnly ? 1 : 0}`);
     shots = d.shots;
+    const withTimeline = gameState.sort === "time";
     view.innerHTML = `<div class="detail-root">
       <div class="detail-bar">
         <div class="detail-title-wrap">
@@ -1515,18 +1997,21 @@ async function renderGamePage() {
           <span class="detail-headline-sub">${shots.length} 张截图${gameState.favOnly ? " · 仅收藏" : ""}</span>
         </div>
         <div class="detail-controls">
+          ${colsControlHtml("detail-cols")}
           <div class="seg" id="game-sort">
             <button data-v="time" class="${gameState.sort === "time" ? "on" : ""}">时间</button>
             <button data-v="name" class="${gameState.sort === "name" ? "on" : ""}">文件名</button>
           </div>
           <button class="btn ${gameState.favOnly ? "on" : ""}" id="btn-gfavonly" title="只看收藏">♥ 收藏</button>
+          ${shots.length > 1 ? `<button type="button" class="btn" id="btn-random-shot" title="随机看一张">🎲 随机</button>` : ""}
         </div>
       </div>
-      ${shotGridHtml(shots, false)}</div>`;
+      ${shotGridHtml(shots, false, withTimeline)}</div>`;
     $("#game-sort").querySelectorAll("button").forEach((b) => {
       b.onclick = () => { gameState.sort = b.dataset.v; renderGamePage(); };
     });
     $("#btn-gfavonly").onclick = () => { gameState.favOnly = !gameState.favOnly; renderGamePage(); };
+    bindDetailBarControls(shots, false);
     bindShotGrid(shots, false);
   } catch (e) {
     view.innerHTML = `<div class="empty"><div class="big">加载失败</div><p>${esc(e.message)}</p></div>`;
@@ -1557,12 +2042,134 @@ async function toggleFav(list, i, heartEl) {
   } catch (e) { console.warn("fav failed", e); }
 }
 
-/* ---------------- 灯箱（左右按钮同层居中 + 快捷操作 + 飞回缩略图退场） ---------------- */
+/* ---------------- 灯箱（左右按钮同层居中 + 缩放拖拽 + 轮播 + 剪贴板 + 空闲隐藏） ---------------- */
 const lbCur = () => lbState.list[lbState.idx];
 let lbActiveImg = null;
 let lbClosing = false;
 let lbCloseTimer = null;
 let lbDelArmTimer = null;
+let lbIdleTimer = null;
+let lbPlayTimer = null;
+let lbPlaying = false;
+let lbZoom = 1;
+let lbPanX = 0;
+let lbPanY = 0;
+let lbPanning = false;
+let lbDragMoved = false;
+
+function clearLbTimers() {
+  if (lbDelArmTimer) { clearTimeout(lbDelArmTimer); lbDelArmTimer = null; }
+  if (lbIdleTimer) { clearTimeout(lbIdleTimer); lbIdleTimer = null; }
+  if (lbPlayTimer) { clearInterval(lbPlayTimer); lbPlayTimer = null; }
+  lbPlaying = false;
+}
+
+function resetLbIdle() {
+  if (!lbState || lbClosing) return;
+  lightboxEl.classList.remove("lb-idle");
+  if (lbIdleTimer) clearTimeout(lbIdleTimer);
+  lbIdleTimer = setTimeout(() => {
+    if (!lbState || lbClosing) return;
+    if (lightboxEl.querySelector(".lb-bar:hover, .lb-nav:hover, .lb-close:hover")) {
+      resetLbIdle();
+      return;
+    }
+    lightboxEl.classList.add("lb-idle");
+  }, 2200);
+}
+
+function applyLbTransform(img = lbActiveImg) {
+  if (!img) return;
+  const zoomed = lbZoom > 1.001;
+  img.classList.toggle("zoomed", zoomed);
+  img.style.transform = zoomed
+    ? `translate(calc(-50% + ${lbPanX.toFixed(1)}px), calc(-50% + ${lbPanY.toFixed(1)}px)) scale(${lbZoom.toFixed(4)})`
+    : "";
+  const zBtn = $("#lb-zoom");
+  if (zBtn) {
+    zBtn.classList.toggle("on", zoomed);
+    zBtn.textContent = zoomed ? `${Math.round(lbZoom * 100)}%` : "1:1";
+  }
+}
+
+function resetLbZoom(img = lbActiveImg) {
+  lbZoom = 1;
+  lbPanX = 0;
+  lbPanY = 0;
+  lbPanning = false;
+  if (img) {
+    img.classList.remove("zoomed", "panning");
+    img.style.transform = "";
+  }
+  const zBtn = $("#lb-zoom");
+  if (zBtn) {
+    zBtn.classList.remove("on");
+    zBtn.textContent = "1:1";
+  }
+}
+
+function setLbZoom(nextZoom, clientX = null, clientY = null) {
+  const img = lbActiveImg;
+  if (!img || !img.classList.contains("active")) return;
+  const clamped = Math.min(6, Math.max(1, nextZoom));
+  if (clamped <= 1.02) {
+    resetLbZoom(img);
+    return;
+  }
+  if (clientX != null && clientY != null) {
+    const cx = window.innerWidth / 2;
+    const cy = (window.innerHeight - 56) / 2;
+    const dx = clientX - (cx + lbPanX);
+    const dy = clientY - (cy + lbPanY);
+    const ratio = clamped / lbZoom;
+    lbPanX += dx * (1 - ratio);
+    lbPanY += dy * (1 - ratio);
+  }
+  lbZoom = clamped;
+  const maxX = Math.max(80, (img.clientWidth * lbZoom) * 0.48);
+  const maxY = Math.max(80, (img.clientHeight * lbZoom) * 0.48);
+  lbPanX = Math.max(-maxX, Math.min(maxX, lbPanX));
+  lbPanY = Math.max(-maxY, Math.min(maxY, lbPanY));
+  applyLbTransform(img);
+}
+
+function toggleLbZoom(clientX = null, clientY = null) {
+  const img = lbActiveImg;
+  if (!img) return;
+  if (lbZoom > 1.02) {
+    resetLbZoom(img);
+    return;
+  }
+  const natRatio = (img.naturalWidth && img.clientWidth) ? (img.naturalWidth / img.clientWidth) : 2.2;
+  const target = natRatio > 1.25 ? Math.min(6, natRatio) : 2.2;
+  setLbZoom(target, clientX, clientY);
+}
+
+function updateLbPlayBtn() {
+  const btn = $("#lb-play");
+  if (!btn) return;
+  btn.classList.toggle("on", lbPlaying);
+  btn.textContent = lbPlaying ? "❚❚ 暂停" : "▶ 轮播";
+}
+
+function stopLbPlay() {
+  if (lbPlayTimer) { clearInterval(lbPlayTimer); lbPlayTimer = null; }
+  lbPlaying = false;
+  updateLbPlayBtn();
+}
+
+function toggleLbPlay() {
+  if (lbPlaying) {
+    stopLbPlay();
+    return;
+  }
+  lbPlaying = true;
+  updateLbPlayBtn();
+  lbPlayTimer = setInterval(() => {
+    if (!lbState || lbClosing || document.hidden) return;
+    lbStep(1);
+  }, 3500);
+}
 
 function resetLbDelBtn() {
   if (lbDelArmTimer) { clearTimeout(lbDelArmTimer); lbDelArmTimer = null; }
@@ -1579,14 +2186,20 @@ function openLightbox(list, idx, showGame = false) {
     clearTimeout(lbCloseTimer);
     lbCloseTimer = null;
   }
+  clearLbTimers();
   lbClosing = false;
+  lbZoom = 1;
+  lbPanX = 0;
+  lbPanY = 0;
+  lbPanning = false;
+  lbDragMoved = false;
 
   lbState = { list, idx, showGame };
-  lightboxEl.classList.remove("hidden", "closing");
+  lightboxEl.classList.remove("hidden", "closing", "lb-idle");
   lightboxEl.innerHTML = `
     <div class="lb-stage">
-      <img class="lb-img" id="lb-img-a" alt="">
-      <img class="lb-img" id="lb-img-b" alt="">
+      <img class="lb-img" id="lb-img-a" alt="" draggable="false">
+      <img class="lb-img" id="lb-img-b" alt="" draggable="false">
       <button class="lb-nav prev" id="lb-prev" title="上一张 (←)">‹</button>
       <button class="lb-nav next" id="lb-next" title="下一张 (→)">›</button>
     </div>
@@ -1594,14 +2207,24 @@ function openLightbox(list, idx, showGame = false) {
       <span class="name" id="lb-name"></span>
       <span id="lb-meta"></span>
       <span class="path" id="lb-path"></span>
+      <button type="button" class="lb-tool-btn" id="lb-zoom" title="缩放 / 1:1 (双击图片或 Ctrl+滚轮)">1:1</button>
+      <button type="button" class="lb-tool-btn" id="lb-play" title="幻灯片轮播 (Space)">▶ 轮播</button>
+      <button type="button" class="lb-tool-btn" id="lb-copy" title="复制原图到剪贴板 (Ctrl+C)">${ICON_COPY_SVG}<span>复制</span></button>
       <button type="button" class="lb-tool-btn" id="lb-folder" title="打开所在文件夹">${ICON_FOLDER_SVG}<span>打开文件夹</span></button>
       <button type="button" class="lb-tool-btn danger" id="lb-del" title="删除截图 (Delete)">${ICON_TRASH_SVG}<span>删除</span></button>
       <button class="lb-fav" id="lb-fav" title="收藏 (F)">♥</button>
     </div>
     <button class="lb-close" id="lb-close" title="关闭 (Esc)">×</button>`;
-  $("#lb-prev").onclick = (e) => { e.stopPropagation(); lbStep(-1); };
-  $("#lb-next").onclick = (e) => { e.stopPropagation(); lbStep(1); };
+  $("#lb-prev").onclick = (e) => { e.stopPropagation(); stopLbPlay(); lbStep(-1); };
+  $("#lb-next").onclick = (e) => { e.stopPropagation(); stopLbPlay(); lbStep(1); };
   $("#lb-close").onclick = closeLightbox;
+  $("#lb-zoom").onclick = (e) => { e.stopPropagation(); toggleLbZoom(); };
+  $("#lb-play").onclick = (e) => { e.stopPropagation(); toggleLbPlay(); };
+  $("#lb-copy").onclick = (e) => {
+    e.stopPropagation();
+    const s = lbCur();
+    if (s) copyShotToClipboard(s.path);
+  };
   $("#lb-fav").onclick = (e) => { e.stopPropagation(); toggleFav(lbState.list, lbState.idx, $("#lb-fav")); };
   $("#lb-folder").onclick = (e) => {
     e.stopPropagation();
@@ -1611,6 +2234,7 @@ function openLightbox(list, idx, showGame = false) {
   $("#lb-del").onclick = async (e) => {
     e.stopPropagation();
     if (!lbState) return;
+    stopLbPlay();
     const delBtn = $("#lb-del");
     if (!delBtn.classList.contains("armed")) {
       delBtn.classList.remove("armed");
@@ -1629,6 +2253,7 @@ function openLightbox(list, idx, showGame = false) {
     delBtn.textContent = "删除中…";
     try {
       await post("/api/shots/delete", { path: curShot.path, delete_file: true, confirmed: true });
+      showToast("已移入系统回收站", "ok");
       removeShotFromDomAndList(lbState.list, curIdx, lbState.showGame);
       if (!lbState.list.length) {
         closeLightbox();
@@ -1638,20 +2263,74 @@ function openLightbox(list, idx, showGame = false) {
       resetLbDelBtn();
       lbShow();
     } catch (err) {
-      alert("删除截图失败：" + err.message);
+      showToast("删除截图失败：" + err.message, "err");
       resetLbDelBtn();
     }
   };
+
+  let dragStartX = 0, dragStartY = 0, dragBaseX = 0, dragBaseY = 0;
+  [$("#lb-img-a"), $("#lb-img-b")].forEach((img) => {
+    img.ondblclick = (e) => {
+      e.stopPropagation();
+      resetLbIdle();
+      toggleLbZoom(e.clientX, e.clientY);
+    };
+    img.onpointerdown = (e) => {
+      if (e.button !== 0 || img !== lbActiveImg) return;
+      resetLbIdle();
+      if (lbZoom <= 1.001) return;
+      e.preventDefault();
+      e.stopPropagation();
+      lbPanning = true;
+      lbDragMoved = false;
+      dragStartX = e.clientX;
+      dragStartY = e.clientY;
+      dragBaseX = lbPanX;
+      dragBaseY = lbPanY;
+      img.classList.add("panning");
+      img.setPointerCapture(e.pointerId);
+    };
+    img.onpointermove = (e) => {
+      if (!lbPanning || img !== lbActiveImg) return;
+      const dx = e.clientX - dragStartX;
+      const dy = e.clientY - dragStartY;
+      if (Math.abs(dx) > 4 || Math.abs(dy) > 4) lbDragMoved = true;
+      const maxX = Math.max(80, (img.clientWidth * lbZoom) * 0.48);
+      const maxY = Math.max(80, (img.clientHeight * lbZoom) * 0.48);
+      lbPanX = Math.max(-maxX, Math.min(maxX, dragBaseX + dx));
+      lbPanY = Math.max(-maxY, Math.min(maxY, dragBaseY + dy));
+      applyLbTransform(img);
+    };
+    const endPan = (e) => {
+      if (!lbPanning) return;
+      lbPanning = false;
+      img.classList.remove("panning");
+      try { if (img.hasPointerCapture(e.pointerId)) img.releasePointerCapture(e.pointerId); } catch (_) { /* ignore */ }
+    };
+    img.onpointerup = endPan;
+    img.onpointercancel = endPan;
+  });
+
+  lightboxEl.onmousemove = () => resetLbIdle();
+  lightboxEl.onmousedown = () => resetLbIdle();
   lightboxEl.onwheel = (e) => {
     e.preventDefault();
+    resetLbIdle();
+    if (e.ctrlKey || lbZoom > 1.001) {
+      const factor = (e.deltaY < 0) ? 1.18 : (1 / 1.18);
+      setLbZoom(lbZoom * factor, e.clientX, e.clientY);
+      return;
+    }
     const now = performance.now();
     if (now - lbWheelLock < 180) return;
     lbWheelLock = now;
+    stopLbPlay();
     lbStep((e.deltaY || e.deltaX) > 0 ? 1 : -1);
   };
   // 点击图片以外的空白区域退出
   lightboxEl.onclick = (e) => {
     if (!lbState) return;
+    if (lbDragMoved) { lbDragMoved = false; return; }
     if (e.target !== lightboxEl && !e.target.classList.contains("lb-stage")) return;
     const img = lbActiveImg;
     if (img) {
@@ -1662,23 +2341,32 @@ function openLightbox(list, idx, showGame = false) {
   };
   document.addEventListener("keydown", onLbKey);
   lbActiveImg = null;
+  resetLbIdle();
   lbShow();
 }
 
 function lbShow() {
   resetLbDelBtn();
+  resetLbZoom();
   const s = lbCur();
   const a = $("#lb-img-a"), b = $("#lb-img-b");
   const incoming = (lbActiveImg === a) ? b : a;
   const outgoing = lbActiveImg;
-  incoming.classList.remove("active");
+  incoming.classList.remove("active", "zoomed", "panning");
+  incoming.style.transform = "";
   incoming.onload = () => {
     if (!lbState) return;
     incoming.classList.add("active");
-    if (outgoing && outgoing !== incoming) outgoing.classList.remove("active");
+    if (outgoing && outgoing !== incoming) {
+      outgoing.classList.remove("active", "zoomed", "panning");
+      outgoing.style.transform = "";
+    }
     lbActiveImg = incoming;
   };
-  incoming.onerror = () => { if (outgoing) outgoing.classList.remove("active"); lbActiveImg = incoming; };
+  incoming.onerror = () => {
+    if (outgoing) outgoing.classList.remove("active", "zoomed", "panning");
+    lbActiveImg = incoming;
+  };
   incoming.src = "/image?path=" + enc(s.path);
   $("#lb-name").textContent = fileName(s.path);
   $("#lb-meta").textContent =
@@ -1699,7 +2387,7 @@ function closeLightbox() {
   if (!lbState && !lbClosing) return;
   if (lbClosing) return;
 
-  if (lbDelArmTimer) { clearTimeout(lbDelArmTimer); lbDelArmTimer = null; }
+  clearLbTimers();
   const dirty = lbDirty;
   const closingIdx = lbState ? lbState.idx : -1;
   const img = lbActiveImg;
@@ -1707,17 +2395,26 @@ function closeLightbox() {
   lbState = null;
   lbDirty = false;
   lbActiveImg = null;
+  lbZoom = 1;
+  lbPanX = 0;
+  lbPanY = 0;
+  lbPanning = false;
   document.removeEventListener("keydown", onLbKey);
 
   const finish = () => {
     lbCloseTimer = null;
     lbClosing = false;
     lightboxEl.classList.add("hidden");
-    lightboxEl.classList.remove("closing");
+    lightboxEl.classList.remove("closing", "lb-idle");
     lightboxEl.innerHTML = "";
     lightboxEl.onwheel = null;
     lightboxEl.onclick = null;
-    if (dirty) {
+    lightboxEl.onmousemove = null;
+    lightboxEl.onmousedown = null;
+    if (pendingRefresh) {
+      pendingRefresh = false;
+      refreshCurrentView();
+    } else if (dirty) {
       if (currentRoute === "game" && gameState.favOnly) renderGamePage();
       else if (currentRoute === "home" && homeState.favOnly) renderFavHome();
     }
@@ -1726,6 +2423,7 @@ function closeLightbox() {
   if (REDUCED) { finish(); return; }
 
   lbClosing = true;
+  lightboxEl.classList.remove("lb-idle");
   lightboxEl.classList.add("closing");
 
   const targetShot = closingIdx >= 0 ? view.querySelector(`.shot[data-i="${closingIdx}"]`) : null;
@@ -1757,9 +2455,16 @@ function closeLightbox() {
 
 function onLbKey(e) {
   if (!lbState) return;
+  resetLbIdle();
   if (e.key === "Escape") closeLightbox();
-  else if (e.key === "ArrowLeft") lbStep(-1);
-  else if (e.key === "ArrowRight") lbStep(1);
+  else if (e.key === "ArrowLeft") { stopLbPlay(); lbStep(-1); }
+  else if (e.key === "ArrowRight") { stopLbPlay(); lbStep(1); }
+  else if (e.key === " ") { e.preventDefault(); toggleLbPlay(); }
+  else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "c") {
+    e.preventDefault();
+    const s = lbCur();
+    if (s) copyShotToClipboard(s.path);
+  }
   else if (e.key === "f" || e.key === "F") toggleFav(lbState.list, lbState.idx, $("#lb-fav"));
   else if (e.key === "Delete") { const delBtn = $("#lb-del"); if (delBtn) delBtn.click(); }
 }
@@ -1776,6 +2481,8 @@ const GameContextMenu = (() => {
     currentGame = game;
     nameEl.textContent = game.name;
     metaEl.textContent = `${game.count ?? 0} 张截图`;
+    const pinLbl = $("#ctx-pin-label");
+    if (pinLbl) pinLbl.textContent = game.pinned ? "取消置顶" : "置顶游戏";
 
     menu.classList.remove("show");
     menu.style.left = "0px";
@@ -1813,8 +2520,17 @@ const GameContextMenu = (() => {
       const action = btn.dataset.action;
       const game = currentGame;
       close();
-      if (action === "open-folder") {
-        post("/api/games/open-folder", { name: game.name }).catch((err) => alert("打开文件夹失败：" + err.message));
+      if (action === "pin") {
+        const nextPinned = !game.pinned;
+        post("/api/games/pin", { name: game.name, pinned: nextPinned })
+          .then(() => {
+            cachedGames = null;
+            refreshCurrentView();
+            showToast(nextPinned ? `已置顶「${game.name}」` : `已取消置顶「${game.name}」`, "ok");
+          })
+          .catch((err) => showToast("置顶操作失败：" + err.message, "err"));
+      } else if (action === "open-folder") {
+        post("/api/games/open-folder", { name: game.name }).catch((err) => showToast("打开文件夹失败：" + err.message, "err"));
       } else if (action === "custom-cover") {
         triggerCustomCover(game);
       } else if (action === "clear-cover") {
@@ -1844,24 +2560,30 @@ function triggerCustomCover(game) {
     fd.append("name", game.name);
     fd.append("file", file);
     try {
-      const r = await fetch("/api/games/cover", { method: "POST", body: fd });
+      const r = await fetch("/api/games/cover", {
+        method: "POST",
+        headers: GSG_TOKEN ? { "X-GSG-Token": GSG_TOKEN } : {},
+        body: fd
+      });
       if (!r.ok) throw new Error(await r.text());
       globalSpriteCache.clear();
       cachedGames = null;
       refreshCurrentView();
+      showToast(`已更新「${game.name}」封面`, "ok");
     } catch (err) {
-      alert("设置自定义封面失败：" + err.message);
+      showToast("设置自定义封面失败：" + err.message, "err");
     }
   };
   input.click();
 }
 
 async function clearGameCover(game) {
-  const ok = confirm(
-    `确定要清除「${game.name}」的当前封面吗？\n\n` +
-      "会删除游戏文件夹里的手动 cover 图片以及画廊缓存的封面。" +
-      "清除后重新扫描 / 同步封面即可获取新封面。"
-  );
+  const ok = await glassConfirm({
+    title: `清除「${game.name}」封面？`,
+    desc: "会删除游戏文件夹里的手动 cover 图片以及画廊缓存的封面。清除后重新扫描或同步封面即可获取新封面。",
+    confirmText: "清除封面",
+    danger: true
+  });
   if (!ok) return;
   try {
     const r = await post("/api/games/cover/clear", { name: game.name });
@@ -1869,8 +2591,9 @@ async function clearGameCover(game) {
     globalSpriteCache.clear();
     cachedGames = null;
     refreshCurrentView();
+    showToast(`已清除「${game.name}」封面`, "ok");
   } catch (err) {
-    alert("清除封面失败：" + err.message);
+    showToast("清除封面失败：" + err.message, "err");
   }
 }
 
@@ -1979,8 +2702,9 @@ const DeleteGameModal = (() => {
     btnHard.disabled = true;
     if (deleteFiles) btnHard.textContent = "正在删除本地文件夹…";
     try {
+      const delName = targetGame.name;
       await post("/api/games/delete", {
-        name: targetGame.name,
+        name: delName,
         delete_files: deleteFiles,
         confirmed: deleteFiles
       });
@@ -1988,8 +2712,9 @@ const DeleteGameModal = (() => {
       cachedGames = null;
       close();
       refreshCurrentView();
+      showToast(deleteFiles ? `已将「${delName}」移入回收站` : `已从画廊移除「${delName}」`, "ok");
     } catch (err) {
-      alert("删除失败：" + err.message);
+      showToast("删除失败：" + err.message, "err");
       resetHardButton();
       btnSoft.disabled = false;
     }
@@ -2037,7 +2762,7 @@ const ExitConfirm = (() => {
       await post("/api/app/close", { action });
       close();
     } catch (err) {
-      alert("操作失败：" + err.message);
+      showToast("操作失败：" + err.message, "err");
       busy = false;
     }
   }
@@ -2059,11 +2784,11 @@ window.__showExitConfirm = () => ExitConfirm.open();
 document.addEventListener("contextmenu", (e) => {
   e.preventDefault();
   if (lbState) { closeLightbox(); return; }
-  if (currentRoute === "game" || (currentRoute === "home" && homeState.favOnly)) {
+  if (currentRoute === "game" || (currentRoute === "home" && isHomeSubpage())) {
     exitDetailToHome();
     return;
   }
-  if (currentRoute === "home" && !homeState.favOnly) {
+  if (currentRoute === "home" && !isHomeSubpage()) {
     if (homeState.mode === "grid") {
       const card = e.target.closest(".game-card");
       if (card && cachedGames) {
@@ -2081,7 +2806,7 @@ document.addEventListener("contextmenu", (e) => {
 
 /* 快捷键：平铺模式下按 / 或 Ctrl+F 聚焦搜索框，按 Esc 收起平铺模式回封面球 */
 document.addEventListener("keydown", (e) => {
-  if (currentRoute === "home" && !homeState.favOnly && homeState.mode === "grid") {
+  if (currentRoute === "home" && !isHomeSubpage() && homeState.mode === "grid") {
     const searchInput = $("#lib-search-input");
     if ((e.key === "/" || (e.ctrlKey && e.key.toLowerCase() === "f")) && searchInput && document.activeElement !== searchInput) {
       e.preventDefault();
@@ -2113,11 +2838,16 @@ let clearCacheArmed = false;
 let clearCacheTimer = null;
 let settingsClosing = false;
 let settingsAnimTimer = null;
+let settingsSettleTimer = null;
 
 function clearSettingsMorphProxy() {
   if (settingsAnimTimer) {
     clearTimeout(settingsAnimTimer);
     settingsAnimTimer = null;
+  }
+  if (settingsSettleTimer) {
+    clearTimeout(settingsSettleTimer);
+    settingsSettleTimer = null;
   }
   document.querySelectorAll(".settings-morph-proxy").forEach((el) => el.remove());
 }
@@ -2188,8 +2918,8 @@ async function openSettings() {
     <div class="set-section">
       <div class="field-label">SteamGridDB API Key（可选，抓官方竖版封面）</div>
       <input type="text" id="sgdb-key" value="${esc(settings.sgdb_key)}" placeholder="留空则自动用最新截图生成封面">
-      <p class="hint">免费获取：先 <a href="https://www.steamgriddb.com/login" target="_blank" rel="noopener">登录 steamgriddb.com</a>（支持 Steam 账号），再打开
-        <a href="https://www.steamgriddb.com/preferences/apiv2" target="_blank" rel="noopener">Preferences → API 生成 Key</a>。
+      <p class="hint">免费获取：先 <a href="https://www.steamgriddb.com/login" target="_blank" rel="noopener">登录 steamgriddb.com</a>（支持 Steam 账号），再在网页里打开
+        <b>Preferences → API</b> 生成 Key。
         · 也可以在游戏文件夹里放一张 <b>cover.jpg</b> 手动指定封面（优先级最高）。</p>
     </div>
 
@@ -2203,17 +2933,21 @@ async function openSettings() {
         <span id="scan-state"></span>
         <span id="cover-state"></span>
       </div>
+      <div id="ignored-games-wrap"></div>
     </div>
 
     <!-- 5. 窗口行为 -->
     <div class="set-section" style="margin-bottom:0">
       <div class="field-label">窗口行为</div>
-      <label class="switch-row">
-        <span class="switch-text">关闭窗口时直接最小化到托盘</span>
-        <input type="checkbox" id="tray-on-close" class="switch-input" ${settings.tray_on_close ? "checked" : ""}>
-        <span class="switch-ui" aria-hidden="true"></span>
-      </label>
-      <p class="hint" style="margin:10px 0 0">开启后点窗口 × 会直接收进托盘（退出请用托盘菜单「退出」）；关闭则每次询问。从这里可以随时改回来。</p>
+      <div class="switch-row" style="cursor:default">
+        <span class="switch-text">点击关闭按钮时</span>
+        <div class="seg" id="close-action-seg">
+          <button type="button" data-v="ask" class="${(settings.close_action || (settings.tray_on_close ? "tray" : "ask")) === "ask" ? "on" : ""}">每次询问</button>
+          <button type="button" data-v="tray" class="${(settings.close_action || (settings.tray_on_close ? "tray" : "ask")) === "tray" ? "on" : ""}">最小化到托盘</button>
+          <button type="button" data-v="quit" class="${settings.close_action === "quit" ? "on" : ""}">直接退出</button>
+        </div>
+      </div>
+      <p class="hint" style="margin:10px 0 0">首次在退出弹窗选择「最小化到托盘」或「直接退出」后，下次关闭直接生效；可随时在此更改。</p>
     </div>
 
     <div class="dialog-actions">
@@ -2223,6 +2957,7 @@ async function openSettings() {
   </div>`;
 
   renderRootRows();
+  renderIgnoredGames();
   loadLibraryStats();
 
   $("#btn-clean-cache").onclick = cleanOrphanCache;
@@ -2232,6 +2967,11 @@ async function openSettings() {
   $("#btn-rescan").onclick = () => triggerScan();
   $("#btn-covers").onclick = () => triggerCovers();
   $("#btn-goto-favs").onclick = () => gotoFavs();
+  $("#close-action-seg").querySelectorAll("button").forEach((b) => {
+    b.onclick = () => {
+      $("#close-action-seg").querySelectorAll("button").forEach((x) => x.classList.toggle("on", x === b));
+    };
+  });
   $("#new-root").addEventListener("keydown", (e) => { if (e.key === "Enter") addRoot(); });
   $("#btn-set-cancel").onclick = () => closeSettings(false);
   $("#btn-set-close").onclick = () => closeSettings(false);
@@ -2285,6 +3025,12 @@ async function openSettings() {
       settingsAnimTimer = null;
       if ($("#new-root")) $("#new-root").focus();
     }, 540);
+
+    // 展开动画结束后卸掉 morph-active，消除合成层缩放/亚像素导致的字体模糊
+    settingsSettleTimer = setTimeout(() => {
+      settingsSettleTimer = null;
+      if (!settingsClosing) settingsEl.classList.remove("morph-active");
+    }, 780);
   });
 }
 
@@ -2391,6 +3137,42 @@ function renderRootRows() {
   });
 }
 
+function renderIgnoredGames() {
+  const wrap = $("#ignored-games-wrap");
+  if (!wrap) return;
+  const list = Array.isArray(settings.ignored_games) ? settings.ignored_games : [];
+  if (!list.length) {
+    wrap.innerHTML = "";
+    return;
+  }
+  wrap.innerHTML = `
+    <p class="hint" style="margin:12px 0 6px">已移除索引的游戏（不会删本地文件，点按可恢复扫描）：</p>
+    <div class="ignored-list">${list.map((name) => `
+      <span class="ignored-chip">
+        <span>${esc(name)}</span>
+        <button type="button" data-restore="${esc(name)}">恢复</button>
+      </span>`).join("")}
+    </div>`;
+  wrap.querySelectorAll("[data-restore]").forEach((btn) => {
+    btn.onclick = async () => {
+      const name = btn.dataset.restore;
+      btn.disabled = true;
+      try {
+        await post("/api/games/restore", { name });
+        settings.ignored_games = (settings.ignored_games || []).filter((x) => x !== name);
+        cachedGames = null;
+        renderIgnoredGames();
+        showToast(`已恢复「${name}」，正在重新扫描…`, "ok");
+        scanWasRunning = true;
+        pollScan();
+      } catch (err) {
+        btn.disabled = false;
+        showToast("恢复失败：" + err.message, "err");
+      }
+    };
+  });
+}
+
 function collectRoots() {
   const vals = [...$("#root-list").querySelectorAll(".root-val")].map((x) => x.value.trim());
   settings.roots = settings.roots.map((r, i) => (vals[i] !== undefined ? vals[i] : r)).filter(Boolean);
@@ -2454,7 +3236,13 @@ function closeSettings(rescan) {
     settingsEl.style.visibility = "";
     settingsEl.innerHTML = "";
     settingsEl.onclick = null;
-    if (rescan) triggerScan();
+    if (rescan) {
+      pendingRefresh = false;
+      triggerScan();
+    } else if (pendingRefresh) {
+      pendingRefresh = false;
+      refreshCurrentView();
+    }
   };
 
   const dialog = settingsEl.querySelector(".dialog");
@@ -2509,22 +3297,29 @@ function closeSettings(rescan) {
 async function saveSettings() {
   collectRoots();
   settings.sgdb_key = $("#sgdb-key").value.trim();
-  settings.tray_on_close = !!($("#tray-on-close") && $("#tray-on-close").checked);
+  const activeClose = $("#close-action-seg")?.querySelector("button.on")?.dataset.v;
+  if (activeClose === "ask" || activeClose === "tray" || activeClose === "quit") {
+    settings.close_action = activeClose;
+  }
+  settings.tray_on_close = settings.close_action === "tray";
   try {
     await post("/api/settings", {
       roots: settings.roots,
       sgdb_key: settings.sgdb_key,
+      close_action: settings.close_action,
       tray_on_close: settings.tray_on_close
     });
     cachedGames = null;
     globalSpriteCache.clear();
     closeSettings(true);
+    showToast("设置已保存", "ok");
     if (settings.sgdb_key) triggerCovers();
-  } catch (e) { alert("保存失败：" + e.message); }
+  } catch (e) { showToast("保存失败：" + e.message, "err"); }
 }
 
 function gotoFavs() {
   closeSettings(false);
+  homeState.memoryOnly = false;
   homeState.favOnly = true;
   if (location.hash === "#/" || location.hash === "" || location.hash === "#") renderHomePage();
   else location.hash = "#/";
@@ -2536,11 +3331,44 @@ function schedulePoll(fn, ms) {
   pollTimers.push(t);
 }
 
+function isModalBlockingRefresh() {
+  return !!(
+    lbState ||
+    lbClosing ||
+    settingsClosing ||
+    !$("#settings").classList.contains("hidden") ||
+    !$("#delete-game-modal").classList.contains("hidden") ||
+    !$("#rename-game-modal").classList.contains("hidden")
+  );
+}
+
+function handleRevisionChange(rev, fromWatcher = false) {
+  if (!rev) return;
+  if (!lastRevision) {
+    lastRevision = rev;
+    return;
+  }
+  if (rev === lastRevision) return;
+  lastRevision = rev;
+  cachedGames = null;
+  memorySummaryCache = null;
+  globalSpriteCache.clear();
+  if ($("#stat-games")) loadLibraryStats();
+  if (isModalBlockingRefresh()) {
+    pendingRefresh = true;
+    return;
+  }
+  pendingRefresh = false;
+  refreshCurrentView();
+  if (fromWatcher) showToast("检测到文件夹变动，已自动更新图库", "ok");
+}
+
 async function pollScan() {
   try {
     const st = await api("/api/scan/status");
     const el = $("#scan-state");
     const btn = $("#btn-rescan");
+    const wasManualScan = scanWasRunning;
     if (st.running) {
       scanWasRunning = true;
       if (el) { el.textContent = `扫描中 ${st.done}/${st.total}`; el.classList.add("busy"); }
@@ -2549,14 +3377,38 @@ async function pollScan() {
     } else {
       if (el) { el.textContent = ""; el.classList.remove("busy"); }
       if (btn) btn.disabled = false;
-      if (scanWasRunning) {
+      let refreshedByScan = false;
+      if (wasManualScan) {
         scanWasRunning = false;
         cachedGames = null;
         if ($("#stat-games")) loadLibraryStats();
-        if (currentRoute !== "game") refreshCurrentView();
+        if (currentRoute !== "game") {
+          refreshCurrentView();
+          refreshedByScan = true;
+        }
+      }
+      if (!refreshedByScan) {
+        handleRevisionChange(st.revision, !wasManualScan);
+      } else if (st.revision) {
+        lastRevision = st.revision;
       }
     }
   } catch (e) { /* 服务不在了，不再轮询 */ }
+}
+
+function startWatcherPoll() {
+  setInterval(async () => {
+    if (document.hidden || scanWasRunning) return;
+    try {
+      const st = await api("/api/scan/status");
+      if (st.running) {
+        scanWasRunning = true;
+        pollScan();
+      } else {
+        handleRevisionChange(st.revision, true);
+      }
+    } catch (e) { /* ignore */ }
+  }, 3500);
 }
 
 async function pollCovers() {
@@ -2623,6 +3475,14 @@ async function triggerCovers() {
 
 /* ---------------- 启动 ---------------- */
 (async function init() {
+  document.addEventListener("click", (e) => {
+    const a = e.target.closest('a[target="_blank"][href^="https://"]');
+    if (!a) return;
+    e.preventDefault();
+    post("/api/open-url", { url: a.href }).catch(() => {
+      window.open(a.href, "_blank", "noopener");
+    });
+  });
   $("#btn-gear").addEventListener("click", openSettings);
   $("#btn-back").addEventListener("click", exitDetailToHome);
   $("#btn-view-mode").addEventListener("click", toggleHomeViewMode);
@@ -2654,9 +3514,16 @@ async function triggerCovers() {
     opacity: 0.8,
     maxDevicePixelRatio: 1.5
   }) : null;
-  try { settings = await api("/api/settings"); } catch (e) { /* ignore */ }
+  try {
+    settings = await api("/api/settings");
+    if (settings.home_mode === "sphere" || settings.home_mode === "grid") {
+      homeState.mode = settings.home_mode;
+      localStorage.setItem("gsg-home-mode", homeState.mode);
+    }
+  } catch (e) { /* ignore */ }
   route();
   pollScan();
   pollCovers();
+  startWatcherPoll();
   if (!settings.roots.length) openSettings();
 })();

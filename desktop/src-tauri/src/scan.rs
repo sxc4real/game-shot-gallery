@@ -165,7 +165,7 @@ fn worker(state: AppState) {
 
     // 已知记录 (mtime, size, fav)
     let known: HashMap<String, (f64, i64, i64)> = {
-        let conn = state.db.lock().unwrap();
+        let conn = state.lock_db();
         db::all_paths_with_meta(&conn)
             .into_iter()
             .map(|(p, _g, m, s, f)| (p, (m.unwrap_or(0.0), s, f)))
@@ -198,8 +198,9 @@ fn worker(state: AppState) {
     }
 
     // 写库
+    let changed = !rows.is_empty();
     {
-        let conn = state.db.lock().unwrap();
+        let conn = state.lock_db();
         db::apply_scan(&conn, &rows);
     }
 
@@ -213,7 +214,7 @@ fn worker(state: AppState) {
         .collect();
     let mut stale: Vec<String> = Vec::new();
     {
-        let conn = state.db.lock().unwrap();
+        let conn = state.lock_db();
         for (path, game, _, _, _) in db::all_paths_with_meta(&conn) {
             let pl = path.to_lowercase();
             let under_root = root_lowers.iter().any(|rl| pl.starts_with(rl.as_str()));
@@ -223,9 +224,14 @@ fn worker(state: AppState) {
             }
         }
     }
+    let removed = !stale.is_empty();
     {
-        let conn = state.db.lock().unwrap();
+        let conn = state.lock_db();
         db::delete_paths(&conn, &stale);
+    }
+
+    if changed || removed {
+        state.bump_revision();
     }
 
     let mut s = state.scan.lock().unwrap();

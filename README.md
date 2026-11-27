@@ -8,8 +8,8 @@
 ![Frontend](https://img.shields.io/badge/Frontend-Vanilla%20JS-yellow)
 ![Platform](https://img.shields.io/badge/Platform-Windows-0078D6?logo=windows)
 
-> **直接下载 Windows 版**：[GitHub Releases](https://github.com/2205094557/game-shot-gallery/releases/latest)  
-> 下载 `GameShotGallery-v1.0.0-win64.zip`，解压后运行 `GameShotGallery/game-shot-gallery.exe`；包内 `data/` 为全新空配置，不含任何缓存。
+> **直接下载 Windows 版**：[GitHub Releases](https://github.com/sxc4real/game-shot-gallery/releases/latest)  
+> 下载 `GameShotGallery-win64.zip`，解压后运行 `game-shot-gallery.exe`；数据保存在同目录 `data/`，便携零依赖。
 
 ---
 
@@ -29,38 +29,40 @@
 
 ### 首页
 
-- **3D 封面球**：Fibonacci 球面分布、屏幕空间拖拽旋转、惯性、闲置自转、悬停标题条、点击进入。
-- **平铺游戏墙**：按最近截图 / 截图数量 / 名称排序，支持搜索与收藏过滤。
+- **3D 封面球**：Fibonacci 球面分布、屏幕空间跟手拖拽旋转、物理惯性滑行、闲置自转、悬停标题条、点击进入。
+- **平铺游戏墙**：按最近截图 / 截图数量 / 名称排序，支持搜索、**右键置顶游戏**（置顶优先展示并带角标），以及**「往昔」跨年回忆**（自动匹配往年同日 / 同月截图）。
 - 封面 hover 时自动提取主色，驱动背景氛围光。
 - 平铺与详情页背景使用原生 **WebGL2 DotField**（静态点阵 + 鼠标透镜），页面隐藏或空闲时自动停帧。
 
-### 游戏详情
+### 游戏详情 &「往昔」回忆
 
-- 每行 **1–5 列**可调，选择会记忆到 `localStorage`。
+- 顶栏直接提供每行 **1–5 列**调整与 **🎲 随机跳转**（同时记忆到 `localStorage`）。
 - **单列模式直接加载原图**，按原始比例预览，无需再点灯箱。
+- 按时间排序时自动按 **`YYYY-MM` 插入月份时间轴分隔栏**，直观回看不同时期截图。
 - 卡片只显示日期；完整文件名放在 `title` 里，保持版面干净。
-- 收藏 ♥ 与右下角 `⋯` 默认透明，鼠标靠近才显形；`⋯` 菜单内包含列数、打开所在文件夹、删除截图。
-- 删除采用“第一次点击进入警示态 → 第二次点击确认”的双层验证。
+- 收藏 ♥ 与右下角 `⋯` 默认透明，鼠标靠近才显形；删除采用“第一次点击进入警示态 → 第二次点击确认”的双层验证。
 
 ### 灯箱
 
-- 全屏查看原图，`←` / `→` 翻页，`F` 收藏，`Esc` 关闭。
-- 信息面板显示文件名、分辨率、日期、大小与完整路径。
-- 支持删除当前截图、收藏、打开所在文件夹。
+- 全屏查看原图，`←` / `→` 翻页，`F` 收藏，`Delete` 删除，`Esc` 关闭。
+- 支持 **双击图片 / `Ctrl+滚轮` `1:1` 缩放与拖拽平移**。
+- 支持 **`Ctrl+C` / 一键复制原图到 Windows 剪贴板**，以及 **`Space` / `▶ 轮播` 幻灯片自动播放**。
+- **自适应沉浸模式**：鼠标静止 `2.2s` 自动隐藏底栏、翻页箭头与关闭按钮，移动鼠标或悬停控件即时恢复。
+- 信息面板显示文件名、分辨率、日期、大小与完整路径，支持直接打开所在文件夹。
 
 ### 游戏管理
 
 - 右键封面球或平铺卡片打开游戏菜单。
-- 打开所在文件夹、上传自定义封面、清除当前封面。
+- **置顶 / 取消置顶**、打开所在文件夹、上传自定义封面、清除当前封面。
 - **重命名**只改画廊显示名，不改本地文件夹；通过 `game_aliases` 持久化映射。
-- **仅从画廊移除**会加入忽略名单，重新扫描不会再扫入。
+- **仅从画廊移除**会加入 `ignored_games` 名单；在**设置面板中可查看并一键恢复扫描**。
 - **删除本地文件夹**会移入 Windows 回收站，必须二次确认；散图模式不会删除配置根目录。
 
 ### 设置与桌面集成
 
-- 配置多个截图根目录、SteamGridDB API Key。
-- 重新扫描、抓取封面、查看图库统计、清理孤儿缓存、清空全部缓存。
-- 关闭窗口时选择「最小化到托盘」或「退出应用」，选择会被记住。
+- **后台目录实时监听**：基于 Windows `ReadDirectoryChangesW` 自动检测根目录新增/删除截图，无感增量入库并刷新视图。
+- 配置多个截图根目录、SteamGridDB API Key、查看图库统计、清理孤儿缓存、清空全部缓存，以及一键恢复已忽略游戏。
+- 关闭窗口行为支持在「每次询问 / 最小化到托盘 / 直接退出」之间切换，首次选择后自动记忆生效，使用应用内深色玻璃 Toast 与确认弹窗代替原生系统弹窗。
 - 托盘图标双击恢复窗口；单实例运行，重复启动会聚焦已有窗口。
 
 ### 封面策略
@@ -82,7 +84,6 @@
 | 数据 | SQLite（`gallery.db`）+ 本地缩略图/封面缓存 |
 | 前端 | 原生 HTML5 / CSS3 / ES2022，无框架、无打包器 |
 | 背景 | 原生 WebGL2 instanced quads |
-| 备用后端 | Python 3 + stdlib HTTP + Pillow（开发回退） |
 
 ## 架构
 
@@ -103,32 +104,31 @@ flowchart LR
 
 ```text
 .
-├─ static/                     # 前端三件套（无构建）
+├─ static/                     # 前端原生资源（无构建）
 │  ├─ index.html
 │  ├─ app.js
 │  ├─ style.css
-│  └─ dotfield.js              # WebGL2 点阵背景
+│  ├─ dotfield.js              # WebGL2 点阵背景
+│  └─ favicon.svg
 ├─ desktop/
 │  ├─ package.json             # Tauri CLI
 │  └─ src-tauri/
 │     ├─ src/
 │     │  ├─ main.rs            # Tauri 入口 / 托盘 / 关闭流程
-│     │  ├─ http.rs            # axum 路由、静态资源、图片服务
-│     │  ├─ db.rs              # SQLite schema 与查询
+│     │  ├─ http.rs            # axum 路由、静态资源、图片与剪贴板服务
+│     │  ├─ db.rs              # SQLite schema 与查询（含往昔跨年筛选）
 │     │  ├─ scan.rs            # 增量扫描
+│     │  ├─ watcher.rs         # Windows 目录实时监听（ReadDirectoryChangesW）
 │     │  ├─ thumbs.rs          # 缩略图、EXIF 方向、游戏目录解析
 │     │  ├─ covers.rs          # SteamGridDB、兜底封面、meta 缓存
-│     │  ├─ state.rs           # 配置与全局状态
+│     │  ├─ state.rs           # 配置与全局状态（支持 GSG_DATA / GSG_STATIC）
 │     │  ├─ textkey.rs         # 拼音 / 自然排序
-│     │  └─ util.rs
+│     │  └─ util.rs            # 剪贴板 CF_DIB、回收站删除、系统调用
+│     ├─ icons/                # 应用与托盘图标套组
 │     ├─ tauri.conf.json
 │     └─ Cargo.toml
-├─ server.py                   # Python 版旧后端（调试回退）
-├─ start.bat                   # Python 版启动脚本
 ├─ tools/
-│  ├─ make_samples.py          # 生成测试样例截图
-│  └─ make_icon.py
-├─ _e2e/                       # Puppeteer / API 端到端测试
+│  └─ make_icon.py             # 生成 1024px 主图与全套 .ico / .png 图标
 ├─ AGENTS.md                   # 开发与动效性能规范
 └─ README.md
 ```
@@ -141,22 +141,26 @@ flowchart LR
 
 - Windows 10 / 11，已安装 **WebView2 Runtime**（Win11 通常自带）
 - Rust stable + MSVC 工具链
-- Node.js 20+（只用于 Tauri CLI，不参与前端构建）
-- 可选：Python 3.10+（Python 版后端 / 样例生成）
+- 可选：Python 3.10+ + Pillow（仅重新生成桌面图标 `tools/make_icon.py` 时需要）
 
-### 开发运行
+### 开发运行（源码热加载）
 
 ```bash
-cd desktop
-npm install
-npm run tauri dev
+# 直接通过 Cargo 运行 debug 源码版（自动读取仓库 static/ 热更新前端）
+cargo run --manifest-path desktop/src-tauri/Cargo.toml
+```
+
+如需让源码版复用已有发布版的数据目录，可设置 `GSG_DATA` 环境变量：
+
+```powershell
+$env:GSG_DATA = "desktop\src-tauri\target\release\data"
+cargo run --manifest-path desktop/src-tauri/Cargo.toml
 ```
 
 ### 构建绿色 exe
 
 ```bash
-cd desktop
-npm run tauri build -- --no-bundle
+cargo build --release --manifest-path desktop/src-tauri/Cargo.toml
 ```
 
 产物：
@@ -166,22 +170,6 @@ desktop/src-tauri/target/release/game-shot-gallery.exe
 ```
 
 把它和同目录的 `data/` 放在一起即可分发；首次启动会自动创建 `data/`、`gallery.db`、`thumbs/`、`covers/`。
-
-### Python 版（可选）
-
-```bat
-start.bat
-```
-
-或手动：
-
-```bash
-python -m venv .venv
-.venv\Scripts\python.exe -m pip install -r requirements.txt
-.venv\Scripts\python.exe server.py
-```
-
-浏览器打开 `http://127.0.0.1:8787`。Python 版主要用于无 Tauri 环境下的调试，部分桌面集成功能只在 Tauri 版提供。**不要同时运行 Python 版和桌面版**，两者都会占用 8787 端口。
 
 ## 使用说明
 
@@ -203,15 +191,18 @@ python -m venv .venv
 
 | 场景 | 按键 |
 | --- | --- |
-| 灯箱翻页 | `←` / `→` |
-| 灯箱收藏 | `F` |
-| 关闭灯箱 | `Esc` |
-| 详情页返回 | 左上角返回按钮 / 右键 |
+| 平铺页搜索 | `/` 或 `Ctrl+F`（`Esc` 返回封面球） |
+| 灯箱翻页 | `←` / `→` / 滚轮 |
+| 灯箱缩放与平移 | `双击图片` / `Ctrl+滚轮` / 左键拖拽 |
+| 灯箱幻灯片轮播 | `Space` |
+| 复制原图到剪贴板 | `Ctrl+C` |
+| 灯箱收藏 / 删除 | `F` / `Delete` |
+| 关闭灯箱 | `Esc` / 右键 |
+| 详情页 / 往昔页返回 | 左上角返回按钮 / 右键 |
 
 ## 数据与隐私
 
-- 桌面版数据目录：**exe 同级的 `data/`**；开发版在 `desktop/src-tauri/target/debug/data/`。
-- Python 版数据目录：项目根目录的 `data/`。
+- 桌面版数据目录：**exe 同级的 `data/`**；开发版默认在 `desktop/src-tauri/target/debug/data/`，支持通过 `GSG_DATA` 环境变量指定。
 - 目录内容：`config.json`、`gallery.db`、`thumbs/`（缩略图）、`covers/`（封面与 `meta.json`）。
 - 截图只在本地读取；只有启用 SteamGridDB 抓取时才会向该服务发送游戏名。
 - `sgdb_key` 以明文保存在本地 `config.json`，请使用单独的、权限有限的 Key。
@@ -234,31 +225,22 @@ python -m venv .venv
 # Rust 单元测试
 cargo test --manifest-path desktop/src-tauri/Cargo.toml
 
-# 生成样例截图（会写入 _sample_shots/）
-python tools/make_samples.py
-
-# 浏览器模式 E2E（需要先运行 Python 版或桌面版）
-cd _e2e
-npm install
-node e2e.js --base http://127.0.0.1:8787
-```
-
-Tauri 模式 E2E 需要先构建 debug exe，并通过 CDP 附着：
-
-```bash
-node e2e.js --cdp http://127.0.0.1:9223 \
-  --data-dir <exe旁data目录> --exe <debug exe路径>
+# 前端语法校验（需 Node.js）
+node --check static/app.js
 ```
 
 ## 核心 API
 
 | 方法 | 路径 | 说明 |
 | --- | --- | --- |
-| GET | `/api/games?sort=time\|name` | 游戏列表与封面版本号 |
+| GET | `/api/games?sort=time\|name` | 游戏列表、置顶状态与封面版本号 |
 | GET | `/api/games/{name}/shots?sort=time\|name&fav=1` | 某游戏的截图 |
 | GET | `/api/favorites` | 全部收藏 |
+| GET | `/api/on-this-day?mode=auto\|day\|month` | 「往昔」往年同日 / 同月截图与计数 |
 | POST | `/api/fav` | 切换收藏 |
-| POST | `/api/scan` / GET `/api/scan/status` | 触发扫描 / 扫描进度 |
+| POST | `/api/games/pin` / `/api/games/restore` | 置顶游戏 / 恢复已忽略游戏 |
+| POST | `/api/shots/copy` | 将原图写入 Windows 剪贴板（`CF_DIB`） |
+| POST | `/api/scan` / GET `/api/scan/status` | 触发扫描 / 扫描进度与图库版本号 |
 | POST | `/api/covers/refetch` / GET `/api/covers/status` | 抓取封面 / 进度 |
 | GET | `/api/stats` | 图库与缓存统计 |
 | POST | `/api/cache/clean` / `/api/cache/clear` | 清理孤儿缓存 / 清空缓存 |
@@ -271,7 +253,7 @@ node e2e.js --cdp http://127.0.0.1:9223 \
 
 - 主要面向 Windows；Tauri 代码原则上可跨平台，但托盘、WebView2 和删除到回收站等流程只在本机验证过。
 - 截图根目录建议使用本地磁盘；网络盘/休眠磁盘上的扫描与缩略图生成会明显变慢。
-- 本地 HTTP 服务固定使用 8787 端口，与 Python 版互斥。
+- 本地 HTTP 服务优先使用 8787 端口（可通过 `GSG_PORT` 指定），若被占用会自动回退到随机空闲端口，并通过本地随机会话令牌 + 同源校验保护接口。
 - 项目暂未提供自动更新、云同步或移动端。
 
 ## 致谢
