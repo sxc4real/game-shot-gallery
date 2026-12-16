@@ -91,7 +91,7 @@ function glassConfirm({ title = "确认操作", desc = "", confirmText = "确定
 }
 
 /* ---------------- 状态与全局缓存 ---------------- */
-let settings = { roots: [], sgdb_key: "", tray_on_close: false, close_action: "ask", home_mode: "sphere", ignored_games: [], pinned_games: [] };
+let settings = { roots: [], missing_roots: [], sgdb_key: "", tray_on_close: false, close_action: "ask", home_mode: "sphere", ignored_games: [], pinned_games: [] };
 const homeState = {
   favOnly: false,
   memoryOnly: false,
@@ -238,6 +238,7 @@ function exitDetailToHome() {
   const targetGame = currentRoute === "game" ? gameState.name : "";
 
   const go = () => {
+    closeTimelinePopover();
     leavingDetail = false;
     returningGame = targetGame;
     if (currentRoute === "home" && isHomeSubpage()) {
@@ -248,11 +249,14 @@ function exitDetailToHome() {
     } else {
       location.hash = "#/";
     }
+    syncScrollTopBtn();
   };
 
   if (!detailEl || REDUCED) { go(); return; }
+  closeTimelinePopover();
   leavingDetail = true;
   $("#btn-back").classList.add("hidden");
+  syncScrollTopBtn();
   hideOffscreenItems(detailEl, ".tile");
   detailEl.classList.add("leaving");
   setTimeout(go, 220);
@@ -324,6 +328,7 @@ function toggleHomeViewMode() {
 }
 
 function route() {
+  closeTimelinePopover();
   leavingDetail = false;
   switchingView = false;
   if (stopGridPreload) { stopGridPreload(); stopGridPreload = null; }
@@ -340,6 +345,7 @@ function route() {
   }
   syncTopLeftButtons();
   syncDotField();
+  syncScrollTopBtn();
 }
 window.addEventListener("hashchange", route);
 
@@ -638,7 +644,7 @@ function buildGameGrid(games) {
           <img loading="lazy" src="${coverUrl}" alt="${esc(g.name)}" onerror="this.style.display='none'">
           <div class="game-card-overlay">
             <div class="game-card-name">${esc(g.name)}</div>
-            <span class="game-card-pill">${g.count || 0} 张截图</span>
+            <span class="game-card-pill">${g.count || 0} 张${g.fav_count > 0 ? ` · ♥ ${g.fav_count}` : ""}</span>
           </div>
         </div>`;
     }).join("");
@@ -825,6 +831,8 @@ function renderMemoryHome() {
     }
     bindDetailBarControls(shots, true);
     bindShotGrid(shots, true);
+    mountTimelineJump();
+    syncScrollTopBtn();
   }).catch((e) => {
     glassEmpty("加载失败", esc(e.message), "");
   });
@@ -1241,7 +1249,13 @@ function buildSphere(games, withEnterAnim = false) {
       hoverPlane = hit;
       const g = hit.game;
       if (hit.sprite && hit.sprite.rgb) targetGlow = hit.sprite.rgb;
-      setCap({ name: g.name, sub: `${g.count} 张 · 最近 ${g.last_at ? g.last_at.slice(0, 10) : "—"}` });
+      const subParts = [
+        g.pinned ? "置顶" : "",
+        `${g.count} 张`,
+        g.fav_count > 0 ? `♥ ${g.fav_count}` : "",
+        `最近 ${g.last_at ? g.last_at.slice(0, 10) : "—"}`,
+      ].filter(Boolean);
+      setCap({ name: g.name, sub: subParts.join(" · ") });
       canvas.style.cursor = "pointer";
     } else {
       hoverPlane = null;
@@ -1978,6 +1992,100 @@ function renderShotGrid(list, title, sub, showGame) {
     ${shotGridHtml(list, showGame, true)}</div>`;
   bindDetailBarControls(list, showGame);
   bindShotGrid(list, showGame);
+  mountTimelineJump();
+  syncScrollTopBtn();
+}
+
+/* ---------------- 时间轴月份快速跳转 & 回到顶部悬浮钮 ---------------- */
+let timelinePopEl = null;
+
+function closeTimelinePopover() {
+  if (timelinePopEl) {
+    timelinePopEl.classList.remove("show");
+  }
+  const btn = $("#btn-timeline-jump");
+  if (btn) btn.classList.remove("on");
+}
+
+function mountTimelineJump() {
+  closeTimelinePopover();
+  const titleWrap = view.querySelector(".detail-title-wrap");
+  const seps = [...view.querySelectorAll(".timeline-sep")];
+  if (!titleWrap || seps.length < 2) return;
+
+  const btn = document.createElement("button");
+  btn.type = "button";
+  btn.id = "btn-timeline-jump";
+  btn.className = "timeline-jump-btn";
+  btn.title = "按年月快速跳转";
+  btn.textContent = `📅 跳转 (${seps.length}个月)`;
+  titleWrap.appendChild(btn);
+
+  if (!timelinePopEl) {
+    timelinePopEl = document.createElement("div");
+    timelinePopEl.id = "timeline-popover";
+    timelinePopEl.className = "timeline-popover";
+    document.body.appendChild(timelinePopEl);
+    document.addEventListener("pointerdown", (e) => {
+      if (!timelinePopEl.classList.contains("show")) return;
+      if (timelinePopEl.contains(e.target) || e.target.closest("#btn-timeline-jump")) return;
+      closeTimelinePopover();
+    });
+    document.addEventListener("keydown", (e) => {
+      if (e.key === "Escape") closeTimelinePopover();
+    });
+  }
+
+  btn.onclick = (e) => {
+    e.stopPropagation();
+    if (timelinePopEl.classList.contains("show")) {
+      closeTimelinePopover();
+      return;
+    }
+    const items = [...view.querySelectorAll(".timeline-sep")];
+    if (!items.length) return;
+    timelinePopEl.innerHTML = `<div class="timeline-popover-grid">${items.map((sep) => {
+      const label = sep.querySelector("span:first-child")?.textContent || sep.dataset.ym || "";
+      const cnt = sep.querySelector(".timeline-cnt")?.textContent || "";
+      return `<button type="button" class="timeline-jump-chip" data-ym="${esc(sep.dataset.ym || "")}"><span>${esc(label)}</span><span>${esc(cnt)}</span></button>`;
+    }).join("")}</div>`;
+
+    timelinePopEl.querySelectorAll(".timeline-jump-chip").forEach((chip) => {
+      chip.onclick = () => {
+        const target = view.querySelector(`.timeline-sep[data-ym="${CSS.escape(chip.dataset.ym || "")}"]`);
+        closeTimelinePopover();
+        if (!target) return;
+        const y = Math.max(0, target.getBoundingClientRect().top + window.scrollY - 94);
+        window.scrollTo({ top: y, behavior: REDUCED ? "instant" : "smooth" });
+        target.classList.remove("flash");
+        void target.offsetWidth;
+        target.classList.add("flash");
+        setTimeout(() => target.classList.remove("flash"), 1200);
+      };
+    });
+
+    const br = btn.getBoundingClientRect();
+    timelinePopEl.style.left = `${Math.min(window.innerWidth - 260, Math.max(12, br.left))}px`;
+    timelinePopEl.style.top = `${Math.round(br.bottom + 8)}px`;
+    btn.classList.add("on");
+    requestAnimationFrame(() => timelinePopEl.classList.add("show"));
+  };
+}
+
+function syncScrollTopBtn() {
+  const btn = $("#btn-scroll-top");
+  if (!btn) return;
+  const inScrollableView =
+    currentRoute === "game" ||
+    (currentRoute === "home" && (isHomeSubpage() || homeState.mode === "grid"));
+  const modalOpen =
+    lbState ||
+    lbClosing ||
+    leavingDetail ||
+    switchingView ||
+    !$("#settings").classList.contains("hidden");
+  const show = inScrollableView && !modalOpen && window.scrollY > Math.max(360, window.innerHeight * 0.75);
+  btn.classList.toggle("show", !!show);
 }
 
 /* ---------------- 游戏页（烟熏黑磨砂顶栏 + 详情网格） ---------------- */
@@ -2013,6 +2121,8 @@ async function renderGamePage() {
     $("#btn-gfavonly").onclick = () => { gameState.favOnly = !gameState.favOnly; renderGamePage(); };
     bindDetailBarControls(shots, false);
     bindShotGrid(shots, false);
+    mountTimelineJump();
+    syncScrollTopBtn();
   } catch (e) {
     view.innerHTML = `<div class="empty"><div class="big">加载失败</div><p>${esc(e.message)}</p></div>`;
   }
@@ -2145,11 +2255,21 @@ function toggleLbZoom(clientX = null, clientY = null) {
   setLbZoom(target, clientX, clientY);
 }
 
+function restartLbPlayProgress() {
+  const bar = $("#lb-progress");
+  if (!bar) return;
+  bar.classList.remove("running");
+  if (!lbPlaying) return;
+  void bar.offsetWidth;
+  bar.classList.add("running");
+}
+
 function updateLbPlayBtn() {
   const btn = $("#lb-play");
   if (!btn) return;
   btn.classList.toggle("on", lbPlaying);
   btn.textContent = lbPlaying ? "❚❚ 暂停" : "▶ 轮播";
+  restartLbPlayProgress();
 }
 
 function stopLbPlay() {
@@ -2204,10 +2324,12 @@ function openLightbox(list, idx, showGame = false) {
       <button class="lb-nav next" id="lb-next" title="下一张 (→)">›</button>
     </div>
     <div class="lb-bar">
+      <div class="lb-progress" id="lb-progress"></div>
       <span class="name" id="lb-name"></span>
+      <span class="lb-index" id="lb-index"></span>
       <span id="lb-meta"></span>
       <span class="path" id="lb-path"></span>
-      <button type="button" class="lb-tool-btn" id="lb-zoom" title="缩放 / 1:1 (双击图片或 Ctrl+滚轮)">1:1</button>
+      <button type="button" class="lb-tool-btn" id="lb-zoom" title="缩放 / 1:1 (双击图片或 Ctrl+滚轮，按 0 复位)">1:1</button>
       <button type="button" class="lb-tool-btn" id="lb-play" title="幻灯片轮播 (Space)">▶ 轮播</button>
       <button type="button" class="lb-tool-btn" id="lb-copy" title="复制原图到剪贴板 (Ctrl+C)">${ICON_COPY_SVG}<span>复制</span></button>
       <button type="button" class="lb-tool-btn" id="lb-folder" title="打开所在文件夹">${ICON_FOLDER_SVG}<span>打开文件夹</span></button>
@@ -2342,12 +2464,14 @@ function openLightbox(list, idx, showGame = false) {
   document.addEventListener("keydown", onLbKey);
   lbActiveImg = null;
   resetLbIdle();
+  syncScrollTopBtn();
   lbShow();
 }
 
 function lbShow() {
   resetLbDelBtn();
   resetLbZoom();
+  restartLbPlayProgress();
   const s = lbCur();
   const a = $("#lb-img-a"), b = $("#lb-img-b");
   const incoming = (lbActiveImg === a) ? b : a;
@@ -2369,6 +2493,8 @@ function lbShow() {
   };
   incoming.src = "/image?path=" + enc(s.path);
   $("#lb-name").textContent = fileName(s.path);
+  const idxEl = $("#lb-index");
+  if (idxEl) idxEl.textContent = `${lbState.idx + 1} / ${lbState.list.length}`;
   $("#lb-meta").textContent =
     `${s.w || "?"}×${s.h || "?"} · ${s.taken_at || ""} · ${humanSize(s.size)}`;
   const pathEl = $("#lb-path");
@@ -2418,6 +2544,7 @@ function closeLightbox() {
       if (currentRoute === "game" && gameState.favOnly) renderGamePage();
       else if (currentRoute === "home" && homeState.favOnly) renderFavHome();
     }
+    syncScrollTopBtn();
   };
 
   if (REDUCED) { finish(); return; }
@@ -2465,6 +2592,7 @@ function onLbKey(e) {
     const s = lbCur();
     if (s) copyShotToClipboard(s.path);
   }
+  else if (e.key === "0") { setLbZoom(1); }
   else if (e.key === "f" || e.key === "F") toggleFav(lbState.list, lbState.idx, $("#lb-fav"));
   else if (e.key === "Delete") { const delBtn = $("#lb-del"); if (delBtn) delBtn.click(); }
 }
@@ -2475,12 +2603,18 @@ const GameContextMenu = (() => {
   const nameEl = $("#ctx-game-name");
   const metaEl = $("#ctx-game-meta");
   let currentGame = null;
+  let currentCardEl = null;
 
-  function open(clientX, clientY, game) {
+  function open(clientX, clientY, game, cardEl = null) {
     if (!menu) return;
+    if (currentCardEl && currentCardEl !== cardEl) {
+      currentCardEl.classList.remove("ctx-target");
+    }
+    currentCardEl = cardEl;
+    if (currentCardEl) currentCardEl.classList.add("ctx-target");
     currentGame = game;
     nameEl.textContent = game.name;
-    metaEl.textContent = `${game.count ?? 0} 张截图`;
+    metaEl.textContent = `${game.count ?? 0} 张截图${game.fav_count > 0 ? ` · ♥ ${game.fav_count}` : ""}`;
     const pinLbl = $("#ctx-pin-label");
     if (pinLbl) pinLbl.textContent = game.pinned ? "取消置顶" : "置顶游戏";
 
@@ -2507,6 +2641,10 @@ const GameContextMenu = (() => {
   }
 
   function close() {
+    if (currentCardEl) {
+      currentCardEl.classList.remove("ctx-target");
+      currentCardEl = null;
+    }
     if (!menu || !menu.classList.contains("show")) return;
     menu.classList.remove("show");
     menu.setAttribute("aria-hidden", "true");
@@ -2793,7 +2931,7 @@ document.addEventListener("contextmenu", (e) => {
       const card = e.target.closest(".game-card");
       if (card && cachedGames) {
         const game = cachedGames.find((g) => g.name === card.dataset.game);
-        if (game) { GameContextMenu.open(e.clientX, e.clientY, game); return; }
+        if (game) { GameContextMenu.open(e.clientX, e.clientY, game, card); return; }
       }
       GameContextMenu.close();
     } else if (sphereCtl && sphereCtl.pickAt) {
@@ -2959,6 +3097,7 @@ async function openSettings() {
   renderRootRows();
   renderIgnoredGames();
   loadLibraryStats();
+  syncScrollTopBtn();
 
   $("#btn-clean-cache").onclick = cleanOrphanCache;
   $("#btn-clear-cache").onclick = clearAllCache;
@@ -3127,11 +3266,25 @@ async function clearAllCache() {
 
 function renderRootRows() {
   const box = $("#root-list");
-  box.innerHTML = settings.roots.map((r, i) => `
-    <div class="root-row">
+  const missingSet = new Set(Array.isArray(settings.missing_roots) ? settings.missing_roots : []);
+  box.innerHTML = settings.roots.map((r, i) => {
+    const isMissing = missingSet.has(r);
+    return `
+    <div class="root-row${isMissing ? " missing" : ""}">
       <input type="text" class="root-val" value="${esc(r)}" data-i="${i}">
+      ${isMissing ? `<span class="root-status-badge" title="当前磁盘未找到该目录，请确认路径或外接盘连接">路径不存在</span>` : ""}
       <button type="button" class="btn" data-del="${i}">移除</button>
-    </div>`).join("") || `<p class="hint">还没有添加目录。</p>`;
+    </div>`;
+  }).join("") || `<p class="hint">还没有添加目录。</p>`;
+  box.querySelectorAll(".root-val").forEach((inp) => {
+    inp.addEventListener("input", () => {
+      const row = inp.closest(".root-row");
+      if (row) {
+        row.classList.remove("missing");
+        row.querySelector(".root-status-badge")?.remove();
+      }
+    });
+  });
   box.querySelectorAll("[data-del]").forEach((b) => {
     b.onclick = () => { collectRoots(); settings.roots.splice(+b.dataset.del, 1); renderRootRows(); };
   });
@@ -3146,13 +3299,42 @@ function renderIgnoredGames() {
     return;
   }
   wrap.innerHTML = `
-    <p class="hint" style="margin:12px 0 6px">已移除索引的游戏（不会删本地文件，点按可恢复扫描）：</p>
+    <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;margin:12px 0 6px">
+      <p class="hint" style="margin:0">已移除索引的游戏（不会删本地文件，点按可恢复扫描）：</p>
+      ${list.length > 1 ? `<button type="button" class="btn" id="btn-restore-all-ignored" style="padding:3px 10px;font-size:11.5px">全部恢复</button>` : ""}
+    </div>
     <div class="ignored-list">${list.map((name) => `
       <span class="ignored-chip">
         <span>${esc(name)}</span>
         <button type="button" data-restore="${esc(name)}">恢复</button>
       </span>`).join("")}
     </div>`;
+  const allBtn = $("#btn-restore-all-ignored");
+  if (allBtn) {
+    allBtn.onclick = async () => {
+      allBtn.disabled = true;
+      const names = [...list];
+      let okCount = 0;
+      for (const name of names) {
+        try {
+          await post("/api/games/restore", { name });
+          settings.ignored_games = (settings.ignored_games || []).filter((x) => x !== name);
+          okCount++;
+        } catch (err) {
+          showToast(`恢复「${name}」失败：` + err.message, "err");
+        }
+      }
+      if (okCount > 0) {
+        cachedGames = null;
+        renderIgnoredGames();
+        showToast(`已恢复 ${okCount} 款游戏，正在重新扫描…`, "ok");
+        scanWasRunning = true;
+        pollScan();
+      } else {
+        allBtn.disabled = false;
+      }
+    };
+  }
   wrap.querySelectorAll("[data-restore]").forEach((btn) => {
     btn.onclick = async () => {
       const name = btn.dataset.restore;
@@ -3232,6 +3414,7 @@ function closeSettings(rescan) {
     settingsClosing = false;
     settingsEl.classList.add("hidden");
     settingsEl.classList.remove("closing", "morph-entering", "morph-active");
+    syncScrollTopBtn();
     settingsEl.style.opacity = "";
     settingsEl.style.visibility = "";
     settingsEl.innerHTML = "";
@@ -3486,6 +3669,13 @@ async function triggerCovers() {
   $("#btn-gear").addEventListener("click", openSettings);
   $("#btn-back").addEventListener("click", exitDetailToHome);
   $("#btn-view-mode").addEventListener("click", toggleHomeViewMode);
+  const scrollTopBtn = $("#btn-scroll-top");
+  if (scrollTopBtn) {
+    scrollTopBtn.addEventListener("click", () => {
+      window.scrollTo({ top: 0, behavior: REDUCED ? "instant" : "smooth" });
+    });
+  }
+  window.addEventListener("scroll", syncScrollTopBtn, { passive: true });
   document.addEventListener("keydown", (e) => {
     if (e.key === "Escape" && !settingsClosing && !$("#settings").classList.contains("hidden")) {
       closeSettings(false);

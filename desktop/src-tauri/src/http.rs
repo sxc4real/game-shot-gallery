@@ -417,8 +417,18 @@ async fn api_get_settings(State(st): State<AppState>) -> Response {
     let cfg = st.config.read().unwrap_or_else(|e| e.into_inner()).clone();
     let home_mode = if cfg.home_mode == "grid" { "grid" } else { "sphere" };
     let close_action = cfg.resolved_close_action().to_string();
+    let roots_for_check = cfg.roots.clone();
+    let missing_roots = tauri::async_runtime::spawn_blocking(move || {
+        roots_for_check
+            .into_iter()
+            .filter(|r| !std::path::Path::new(r).is_dir())
+            .collect::<Vec<_>>()
+    })
+    .await
+    .unwrap_or_default();
     Json(json!({
         "roots": cfg.roots,
+        "missing_roots": missing_roots,
         "sgdb_key": cfg.sgdb_key,
         "tray_on_close": close_action == "tray",
         "close_action": close_action,
